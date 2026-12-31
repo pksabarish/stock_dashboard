@@ -87,6 +87,7 @@ with tab1:
                 "Provider": provider,
                 "Phone/To": dest,
                 "Stocks": ", ".join(names),
+                "Times (IST)": ", ".join(r.get("schedule_times") or []),
                 "Enabled": "Yes" if r.get("enabled", True) else "No",
             })
         st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
@@ -113,6 +114,7 @@ with tab1:
                 st.write(f"Provider: {provider}")
                 st.write(f"Send to: {dest}")
                 st.write(f"Credentials: {cred}")
+                st.write(f"Times (IST): {', '.join(r.get('schedule_times') or []) or '(not set)'}")
                 st.write("Stocks:")
                 for n, t in zip(names + [""] * max(0, len(tickers)-len(names)), tickers):
                     label = n or t
@@ -153,6 +155,9 @@ with tab2:
         st.markdown("**Stocks for this number**")
         selected_labels = st.multiselect("Choose from master stock list", options=list(master_options.keys()), default=default_selection)
         extra_tickers = st.text_input("Extra tickers (optional, comma separated)", placeholder="RELIANCE.NS, HDFCBANK.NS")
+
+        st.markdown("**Schedule times (IST)**")
+        schedule_times_raw = st.text_input("Send times (comma separated, HH:MM)", value="09:30, 12:00, 15:00", help="Example: 09:30, 12:00, 15:00")
 
         st.markdown("**Destination / credentials**")
         phone = st.text_input("Phone number (for reference / CallMeBot)", placeholder="919876543210")
@@ -207,6 +212,7 @@ with tab2:
             for e in errors:
                 st.error(e)
         else:
+            schedule_times = [t.strip() for t in schedule_times_raw.replace(";", ",").split(",") if t.strip()]
             route = {
                 "name": route_name.strip(),
                 "enabled": bool(enabled),
@@ -214,6 +220,7 @@ with tab2:
                 "phone": phone.strip(),
                 "watchlist": watchlist,
                 "watchlist_names": watchlist_names,
+                "schedule_times": schedule_times,
                 "twilio": {"account_sid": tw_sid.strip(), "auth_token": tw_token.strip(), "from_number": tw_from.strip(), "to_number": tw_to.strip()},
                 "telegram": {"bot_token": tg_token.strip(), "chat_id": tg_chat.strip()},
                 "callmebot": {"apikey": cb_key.strip()},

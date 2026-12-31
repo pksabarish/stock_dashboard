@@ -6,7 +6,16 @@ on:
     - cron: "0 4 * * 1-5"    # 09:30 IST Mon-Fri
     - cron: "30 6 * * 1-5"   # 12:00 IST Mon-Fri
     - cron: "30 9 * * 1-5"   # 15:00 IST Mon-Fri
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run only (true/false)"
+        required: false
+        default: "false"
+      at_time:
+        description: "Send only routes for this time (HH:MM IST). Leave empty to send all enabled routes."
+        required: false
+        default: ""
 
 jobs:
   send-alert:
@@ -26,11 +35,44 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Resolve run time
+        id: runtime
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "at_time=${{ inputs.at_time }}" >> "$GITHUB_OUTPUT"
+            echo "dry_run=${{ inputs.dry_run }}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Map UTC cron time to IST slot
+          H=$(date -u +%H)
+          M=$(date -u +%M)
+          HM="${H}:${M}"
+          case "$HM" in
+            "04:00"|"04:01"|"04:02") AT="09:30" ;;
+            "06:30"|"06:31"|"06:32") AT="12:00" ;;
+            "09:30"|"09:31"|"09:32") AT="15:00" ;;
+            *) AT="" ;;
+          esac
+          echo "at_time=${AT}" >> "$GITHUB_OUTPUT"
+          echo "dry_run=false" >> "$GITHUB_OUTPUT"
+
       - name: Send stock alert
         env:
           TWILIO_ACCOUNT_SID: ${{ secrets.TWILIO_ACCOUNT_SID }}
           TWILIO_AUTH_TOKEN: ${{ secrets.TWILIO_AUTH_TOKEN }}
           TWILIO_FROM_NUMBER: ${{ secrets.TWILIO_FROM_NUMBER }}
           TWILIO_TO_NUMBER: ${{ secrets.TWILIO_TO_NUMBER }}
+        shell: bash
         run: |
-          python stock_alert.py --config config.json --force
+          AT="${{ steps.runtime.outputs.at_time }}"
+          DRY="${{ steps.runtime.outputs.dry_run }}"
+          CMD="python stock_alert.py --config config.json --force"
+          if [ -n "$AT" ]; then
+            CMD="$CMD --at-time $AT"
+          fi
+          if [ "$DRY" = "true" ]; then
+            CMD="$CMD --dry-run"
+          fi
+          echo "Running: $CMD"
+          eval $CMD

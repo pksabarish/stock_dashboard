@@ -160,8 +160,17 @@ def fetch_quote(ticker: str, display_name: str | None = None) -> Quote:
     )
 
 
+def _now_ist() -> dt.datetime:
+    # IST = UTC+5:30 (no DST)
+    try:
+        from zoneinfo import ZoneInfo
+        return dt.datetime.now(ZoneInfo("Asia/Kolkata"))
+    except Exception:
+        return dt.datetime.utcnow() + dt.timedelta(hours=5, minutes=30)
+
+
 def build_message(quotes: list[Quote], route: dict, shared: dict, now: Optional[dt.datetime] = None) -> str:
-    now = now or dt.datetime.now()
+    now = now or _now_ist()
     date_str = now.strftime("%a, %d %b %Y")
     time_str = now.strftime("%I:%M %p")
     label = route.get("market_label") or route.get("name") or shared.get("market_label", "Watchlist")
@@ -375,11 +384,26 @@ def validate_route(route: dict, dry_run: bool) -> list[str]:
     return errs
 
 
-def run_alerts(config_path: Path, dry_run: bool = False, force: bool = False) -> dict:
+def _route_times(route: dict, shared: dict) -> list[str]:
+    times = route.get("schedule_times") or shared.get("schedule_times") or []
+    out = []
+    for t in times:
+        t = str(t).strip()
+        if t:
+            # normalize 9:30 -> 09:30
+            parts = t.split(":")
+            if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+                out.append(f"{int(parts[0]):02d}:{int(parts[1]):02d}")
+            else:
+                out.append(t)
+    return out
+
+
+def run_alerts(config_path: Path, dry_run: bool = False, force: bool = False, at_time: str | None = None) -> dict:
     config = load_config(config_path)
     shared = config.get("shared", {}) or {}
     routes = config.get("routes", []) or []
-    now = dt.datetime.now()
+    now = _now_ist()
 
     result = {"ok": True, "dry_run": dry_run, "now": now.isoformat(), "routes": [], "skipped": False, "message": ""}
 
@@ -389,6 +413,23 @@ def run_alerts(config_path: Path, dry_run: bool = False, force: bool = False) ->
         return result
 
     enabled_routes = [r for r in routes if r.get("enabled", True)]
+    if at_time:
+        # normalize
+        parts = at_time.split(":")
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            at_time = f"{int(parts[0]):02d}:{int(parts[1]):02d}"
+        due = []
+        for r in enabled_routes:
+            times = _route_times(r, shared)
+            # if route has no times configured, allow when at_time filter is used? better require match or default
+            if not times or at_time in times:
+                due.append(r)
+        enabled_routes = due
+        if not enabled_routes:
+            result["skipped"] = True
+            result["message"] = f"No routes scheduled for {at_time}."
+            return result
+
     if not enabled_routes:
         result["ok"] = False
         result["message"] = "No enabled routes found in config."
@@ -461,9 +502,10 @@ def main() -> int:
     p.add_argument("--config", default=str(DEFAULT_CONFIG), help="Path to config.json")
     p.add_argument("--dry-run", action="store_true", help="Preview messages without sending")
     p.add_argument("--force", action="store_true", help="Run even on weekends")
+    p.add_argument("--at-time", default=None, help="Only send routes scheduled at this HH:MM (e.g. 09:30).")
     args = p.parse_args()
 
-    res = run_alerts(Path(args.config), dry_run=args.dry_run, force=args.force)
+    res = run_alerts(Path(args.config), dry_run=args.dry_run, force=args.force, at_time=args.at_time)
 
     if res.get("skipped"):
         print(f"[skip] {res['message']}")

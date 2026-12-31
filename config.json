@@ -3,7 +3,11 @@
     "weekdays_only": true,
     "drop_threshold_pct": -1.0,
     "rise_threshold_pct": 1.0,
-    "schedule_time": "09:35",
+    "schedule_times": [
+      "09:30",
+      "12:00",
+      "15:00"
+    ],
     "market_label": "Indian Share Market"
   },
   "stock_master": [
@@ -82,7 +86,12 @@
       },
       "callmebot": {
         "apikey": "PASTE_APIKEY_FOR_9659654697"
-      }
+      },
+      "schedule_times": [
+        "09:30",
+        "12:00",
+        "15:00"
+      ]
     },
     {
       "name": "Phone 2 - 8667693887",
@@ -115,7 +124,10 @@
       },
       "callmebot": {
         "apikey": "PASTE_APIKEY_FOR_8667693887"
-      }
+      },
+      "schedule_times": [
+        "09:30"
+      ]
     }
   ]
 }
