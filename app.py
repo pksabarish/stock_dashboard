@@ -1,7 +1,10 @@
+import base64
 import json
+import os
 from pathlib import Path
 
 import pandas as pd
+import requests
 import streamlit as st
 
 from stock_alert import DEFAULT_CONFIG, load_config, run_alerts
@@ -21,6 +24,41 @@ def read_config() -> dict:
 
 def save_config(config: dict) -> None:
     CONFIG_PATH.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def github_save_config(config: dict) -> tuple[bool, str]:
+    """Save config.json to GitHub repo via API (for Streamlit Cloud / no-git-push workflow)."""
+    token = os.environ.get("GITHUB_TOKEN") or st.secrets.get("GITHUB_TOKEN", "")
+    repo = os.environ.get("GITHUB_REPO") or st.secrets.get("GITHUB_REPO", "")  # owner/repo
+    branch = os.environ.get("GITHUB_BRANCH") or st.secrets.get("GITHUB_BRANCH", "main")
+    path = os.environ.get("GITHUB_CONFIG_PATH") or st.secrets.get("GITHUB_CONFIG_PATH", "config.json")
+    if not token or not repo:
+        return False, "Missing GITHUB_TOKEN or GITHUB_REPO. Add them in Streamlit secrets."
+
+    api = f"https://api.github.com/repos/{repo}/contents/{path}"
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+
+    # get existing sha (needed for update)
+    r = requests.get(api, headers=headers, params={"ref": branch}, timeout=20)
+    sha = None
+    if r.status_code == 200:
+        sha = r.json().get("sha")
+    elif r.status_code not in (404,):
+        return False, f"GitHub read failed: {r.status_code} {r.text[:200]}"
+
+    content = json.dumps(config, ensure_ascii=False, indent=2) + "\n"
+    payload = {
+        "message": "Update stock alert config from dashboard",
+        "content": base64.b64encode(content.encode("utf-8")).decode("utf-8"),
+        "branch": branch,
+    }
+    if sha:
+        payload["sha"] = sha
+
+    wr = requests.put(api, headers=headers, json=payload, timeout=20)
+    if wr.status_code in (200, 201):
+        return True, f"Saved to GitHub ({repo}/{path} on {branch}). GitHub Actions will use latest config."
+    return False, f"GitHub save failed: {wr.status_code} {wr.text[:300]}"
 
 
 def mask(v: str) -> str:
@@ -123,7 +161,7 @@ with tab1:
         st.markdown("**Manage**")
         names = [r.get("name", f"Route {i+1}") for i, r in enumerate(routes)]
         selected = st.selectbox("Select route", names)
-        m1, m2, m3 = st.columns(3)
+        m1, m2, m3, m4 = st.columns(4)
         idx = names.index(selected)
         if m1.button("Enable / Disable", width="stretch"):
             routes[idx]["enabled"] = not routes[idx].get("enabled", True)
@@ -138,6 +176,14 @@ with tab1:
             st.rerun()
         if m3.button("Reload", width="stretch"):
             st.rerun()
+        if m4.button("Save to GitHub", width="stretch"):
+            save_config(config)
+            ok, msg = github_save_config(config)
+            if ok:
+                st.success(msg)
+            else:
+                st.error(msg)
+                st.caption("Tip: set GITHUB_TOKEN, GITHUB_REPO, GITHUB_BRANCH in Streamlit secrets.")
 
 with tab2:
     st.subheader("Add / update route")
