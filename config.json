@@ -1,0 +1,121 @@
+{
+  "shared": {
+    "weekdays_only": true,
+    "drop_threshold_pct": -1.0,
+    "rise_threshold_pct": 1.0,
+    "schedule_time": "09:35",
+    "market_label": "Indian Share Market"
+  },
+  "stock_master": [
+    {
+      "name": "ITC",
+      "ticker": "ITC.NS"
+    },
+    {
+      "name": "TCS",
+      "ticker": "TCS.NS"
+    },
+    {
+      "name": "Infosys",
+      "ticker": "INFY.NS"
+    },
+    {
+      "name": "TMPV",
+      "ticker": "TMPV.NS"
+    },
+    {
+      "name": "TMCV",
+      "ticker": "TMCV.NS"
+    },
+    {
+      "name": "Cipla",
+      "ticker": "CIPLA.NS"
+    },
+    {
+      "name": "DRREDDY",
+      "ticker": "DRREDDY.NS"
+    },
+    {
+      "name": "Wipro",
+      "ticker": "WIPRO.NS"
+    },
+    {
+      "name": "NSE (Nifty 50)",
+      "ticker": "^NSEI"
+    },
+    {
+      "name": "GoldBees",
+      "ticker": "GOLDBEES.NS"
+    }
+  ],
+  "routes": [
+    {
+      "name": "Phone 1 - 9659654697",
+      "enabled": true,
+      "provider": "twilio_whatsapp",
+      "phone": "919659654697",
+      "watchlist": [
+        "ITC.NS",
+        "TCS.NS",
+        "INFY.NS",
+        "CIPLA.NS",
+        "WIPRO.NS",
+        "GOLDBEES.NS"
+      ],
+      "watchlist_names": [
+        "ITC",
+        "TCS",
+        "Infosys",
+        "Cipla",
+        "Wipro",
+        "GoldBees"
+      ],
+      "twilio": {
+        "account_sid": "PASTE_TWILIO_ACCOUNT_SID_OR_USE_ENV",
+        "auth_token": "PASTE_TWILIO_AUTH_TOKEN_OR_USE_ENV",
+        "from_number": "whatsapp:+14155238886",
+        "to_number": "whatsapp:+919659654697"
+      },
+      "telegram": {
+        "bot_token": "",
+        "chat_id": ""
+      },
+      "callmebot": {
+        "apikey": "PASTE_APIKEY_FOR_9659654697"
+      }
+    },
+    {
+      "name": "Phone 2 - 8667693887",
+      "enabled": false,
+      "provider": "callmebot",
+      "phone": "918667693887",
+      "watchlist": [
+        "TMPV.NS",
+        "TMCV.NS",
+        "DRREDDY.NS",
+        "^NSEI",
+        "GOLDBEES.NS"
+      ],
+      "watchlist_names": [
+        "TMPV",
+        "TMCV",
+        "DRREDDY",
+        "NSE (Nifty 50)",
+        "GoldBees"
+      ],
+      "twilio": {
+        "account_sid": "",
+        "auth_token": "",
+        "from_number": "whatsapp:+14155238886",
+        "to_number": "whatsapp:+918667693887"
+      },
+      "telegram": {
+        "bot_token": "",
+        "chat_id": ""
+      },
+      "callmebot": {
+        "apikey": "PASTE_APIKEY_FOR_8667693887"
+      }
+    }
+  ]
+}

@@ -1,0 +1,486 @@
+"""
+Stock WhatsApp/Telegram alert engine.
+
+- Reads config.json (routes + shared settings).
+- Fetches current/previous close price using yfinance.
+- Sends one message per enabled route.
+- Supports providers: twilio_whatsapp, telegram, callmebot.
+
+Usage:
+  python stock_alert.py --dry-run
+  python stock_alert.py
+  python stock_alert.py --config config.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import datetime as dt
+import json
+import math
+import os
+import sys
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional
+
+try:
+    import yfinance as yf
+except Exception:  # pragma: no cover
+    yf = None
+
+try:
+    import requests
+except Exception:  # pragma: no cover
+    requests = None
+
+
+BASE_DIR = Path(__file__).resolve().parent
+DEFAULT_CONFIG = BASE_DIR / "config.local.json" if (BASE_DIR / "config.local.json").exists() else BASE_DIR / "config.json"
+
+
+@dataclass
+class Quote:
+    ticker: str
+    name: str
+    price: Optional[float]
+    prev_close: Optional[float]
+    currency: str
+
+    @property
+    def change(self) -> Optional[float]:
+        if self.price is None or self.prev_close is None or self.prev_close == 0:
+            return None
+        return self.price - self.prev_close
+
+    @property
+    def change_pct(self) -> Optional[float]:
+        if self.price is None or self.prev_close is None or self.prev_close == 0:
+            return None
+        return ((self.price - self.prev_close) / self.prev_close) * 100.0
+
+
+def _to_float(x):
+    try:
+        if x is None:
+            return None
+        x = float(x)
+        if math.isnan(x) or math.isinf(x):
+            return None
+        return x
+    except Exception:
+        return None
+
+
+def _fmt_price(v: Optional[float], currency: str) -> str:
+    if v is None:
+        return "N/A"
+    sym = "Rs." if currency in ("INR", "Rs", "") else f"{currency} "
+    if currency == "USD":
+        sym = "$"
+    if abs(v) >= 1000:
+        return f"{sym}{v:,.2f}"
+    return f"{sym}{v:.2f}"
+
+
+def _fmt_change(q: Quote) -> str:
+    if q.change is None or q.change_pct is None:
+        return "change: N/A"
+    sign = "+" if q.change >= 0 else ""
+    direction = "UP" if q.change >= 0 else "DOWN"
+    return f"{direction} {sign}{q.change:.2f} ({sign}{q.change_pct:.2f}%)"
+
+
+def _movement_tag(q: Quote, drop_th: float, rise_th: float) -> str:
+    pct = q.change_pct
+    if pct is None:
+        return ""
+    if pct <= drop_th:
+        return " [DIP]"
+    if pct >= rise_th:
+        return " [RISE]"
+    return ""
+
+
+def fetch_quote(ticker: str, display_name: str | None = None) -> Quote:
+    if yf is None:
+        raise RuntimeError("yfinance is not installed. Run: pip install yfinance requests")
+    t = yf.Ticker(ticker)
+    price = None
+    prev_close = None
+    currency = ""
+    name = display_name or ticker
+
+    # history is reliable across yfinance versions
+    try:
+        hist = t.history(period="5d", interval="1d", auto_adjust=False)
+        if hist is not None and not hist.empty:
+            closes = hist["Close"].dropna()
+            if len(closes) >= 1:
+                price = float(closes.iloc[-1])
+            if len(closes) >= 2:
+                prev_close = float(closes.iloc[-2])
+            elif len(closes) == 1:
+                prev_close = float(closes.iloc[-1])
+    except Exception:
+        pass
+
+    # info fallback (only when history missing)
+    if (price is None or prev_close is None) and hasattr(t, "info"):
+        try:
+            info = t.info
+            if isinstance(info, dict):
+                price = price if price is not None else _to_float(info.get("regularMarketPrice") or info.get("currentPrice"))
+                prev_close = prev_close if prev_close is not None else _to_float(info.get("previousClose") or info.get("regularMarketPreviousClose"))
+                currency = currency or info.get("currency") or ""
+                if not display_name:
+                    name = info.get("shortName") or info.get("longName") or name
+        except Exception:
+            pass
+
+    # name/currency fallback
+    if not display_name:
+        try:
+            info = t.get_info()
+            if isinstance(info, dict):
+                name = info.get("shortName") or info.get("longName") or name
+                currency = currency or info.get("currency") or ""
+        except Exception:
+            pass
+
+    return Quote(
+        ticker=ticker,
+        name=name,
+        price=_to_float(price),
+        prev_close=_to_float(prev_close),
+        currency=currency or "",
+    )
+
+
+def build_message(quotes: list[Quote], route: dict, shared: dict, now: Optional[dt.datetime] = None) -> str:
+    now = now or dt.datetime.now()
+    date_str = now.strftime("%a, %d %b %Y")
+    time_str = now.strftime("%I:%M %p")
+    label = route.get("market_label") or route.get("name") or shared.get("market_label", "Watchlist")
+    drop_th = float(route.get("drop_threshold_pct", shared.get("drop_threshold_pct", -1.0)))
+    rise_th = float(route.get("rise_threshold_pct", shared.get("rise_threshold_pct", 1.0)))
+
+    lines = [f"Market Watch ({label})", f"{date_str} | {time_str}", ""]
+    dips = []
+    ups = []
+    for i, q in enumerate(quotes, start=1):
+        tag = _movement_tag(q, drop_th, rise_th)
+        lines.append(f"{i}) {q.name} ({q.ticker})")
+        lines.append(f"   Price: {_fmt_price(q.price, q.currency)}")
+        lines.append(f"   Change: {_fmt_change(q)}{tag}")
+        if q.change_pct is not None:
+            if q.change_pct <= drop_th:
+                dips.append(q)
+            elif q.change_pct >= rise_th:
+                ups.append(q)
+
+    lines.append("")
+    lines.append("Summary (info only):")
+    if not dips and not ups:
+        lines.append("- No big moves beyond thresholds.")
+    if dips:
+        dips_sorted = sorted(dips, key=lambda x: (x.change_pct or 0.0))
+        lines.append("- Down: " + ", ".join(f"{d.name} ({d.change_pct:+.2f}%)" for d in dips_sorted))
+    if ups:
+        ups_sorted = sorted(ups, key=lambda x: (x.change_pct or 0.0), reverse=True)
+        lines.append("- Up: " + ", ".join(f"{u.name} ({u.change_pct:+.2f}%)" for u in ups_sorted))
+    return "\n".join(lines)
+
+
+def _http_post_form(url: str, data: dict, headers: dict | None = None, timeout: int = 30) -> tuple[bool, str]:
+    encoded = urllib.parse.urlencode(data).encode("utf-8")
+    req = urllib.request.Request(url, data=encoded, headers=headers or {}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = resp.read().decode("utf-8", errors="replace").strip()
+            status = getattr(resp, "status", 200)
+            return (200 <= status < 300), f"HTTP {status}: {body[:300]}"
+    except Exception as e:
+        # try to surface response body for HTTP errors
+        body = ""
+        if hasattr(e, "read"):
+            try:
+                body = e.read().decode("utf-8", errors="replace").strip()
+            except Exception:
+                body = ""
+        return False, f"Request error: {e} {body[:300]}".strip()
+
+
+def _http_get(url: str, timeout: int = 30) -> tuple[bool, str]:
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            body = resp.read().decode("utf-8", errors="replace").strip()
+            status = getattr(resp, "status", 200)
+            return (200 <= status < 300), f"HTTP {status}: {body[:300]}"
+    except Exception as e:
+        body = ""
+        if hasattr(e, "read"):
+            try:
+                body = e.read().decode("utf-8", errors="replace").strip()
+            except Exception:
+                body = ""
+        return False, f"Request error: {e} {body[:300]}".strip()
+
+
+def send_whatsapp_callmebot(message: str, phone: str, apikey: str, timeout: int = 30) -> tuple[bool, str]:
+    url = (
+        "https://api.callmebot.com/whatsapp.php"
+        f"?phone={urllib.parse.quote_plus(phone)}"
+        f"&text={urllib.parse.quote_plus(message)}"
+        f"&apikey={urllib.parse.quote_plus(apikey)}"
+    )
+    return _http_get(url, timeout=timeout)
+
+
+def send_twilio_whatsapp(message: str, account_sid: str, auth_token: str, from_number: str, to_number: str, timeout: int = 30) -> tuple[bool, str]:
+    # from_number/to_number should look like: whatsapp:+14155238886 / whatsapp:+919876543210
+    url = f"https://api.twilio.com/2010-04-01/Accounts/{account_sid}/Messages.json"
+    token = base64.b64encode(f"{account_sid}:{auth_token}".encode("utf-8")).decode("ascii")
+    headers = {"Authorization": f"Basic {token}", "Content-Type": "application/x-www-form-urlencoded"}
+    data = {"From": from_number, "To": to_number, "Body": message}
+    return _http_post_form(url, data, headers=headers, timeout=timeout)
+
+
+def send_telegram(message: str, bot_token: str, chat_id: str, timeout: int = 30) -> tuple[bool, str]:
+    url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
+    # Use POST to avoid URL length issues
+    return _http_post_form(url, {"chat_id": chat_id, "text": message}, timeout=timeout)
+
+
+def send_pywhatkit(message: str, phone: str, wait_time: int = 15, tab_close: bool = True) -> tuple[bool, str]:
+    """Send via WhatsApp Web (no API key). Requires WhatsApp Web logged in on this PC/browser."""
+    try:
+        import pywhatkit  # type: ignore
+    except Exception:
+        return False, "pywhatkit is not installed. Run: pip install pywhatkit"
+    try:
+        # phone should be like +919659654697
+        p = phone.strip()
+        if not p.startswith("+"):
+            p = "+" + p
+        pywhatkit.sendwhatmsg_instantly(p, message, wait_time=wait_time, tab_close=tab_close, close_time=3)
+        return True, "Sent via WhatsApp Web (pywhatkit)."
+    except Exception as e:
+        return False, f"pywhatkit error: {e}"
+
+
+def _env_or(value: str, env_name: str) -> str:
+    v = str(value or "").strip()
+    if not v or v.startswith("PASTE_"):
+        return os.environ.get(env_name, "").strip()
+    return v
+
+
+def send_message(route: dict, message: str) -> tuple[bool, str]:
+    provider = (route.get("provider") or "twilio_whatsapp").strip().lower()
+
+    if provider == "twilio_whatsapp":
+        tw = route.get("twilio") or {}
+        sid = _env_or(tw.get("account_sid", ""), "TWILIO_ACCOUNT_SID")
+        token = _env_or(tw.get("auth_token", ""), "TWILIO_AUTH_TOKEN")
+        from_no = _env_or(tw.get("from_number", ""), "TWILIO_FROM_NUMBER") or "whatsapp:+14155238886"
+        to_no = _env_or(tw.get("to_number", ""), "TWILIO_TO_NUMBER")
+        # allow fallback to route.phone
+        if not to_no:
+            phone = str(route.get("phone", "")).strip()
+            if phone and not phone.startswith("whatsapp:"):
+                phone = "whatsapp:+" + phone.lstrip("+")
+            to_no = phone
+        return send_twilio_whatsapp(message, sid, token, from_no, to_no)
+
+    if provider == "telegram":
+        tg = route.get("telegram") or {}
+        return send_telegram(message, str(tg.get("bot_token", "")).strip(), str(tg.get("chat_id", "")).strip())
+
+    if provider == "callmebot":
+        cb = route.get("callmebot") or {}
+        phone = str(route.get("phone", "")).strip()
+        apikey = str(cb.get("apikey", route.get("apikey", ""))).strip()
+        return send_whatsapp_callmebot(message, phone, apikey)
+
+    if provider == "pywhatkit":
+        phone = str(route.get("phone", "")).strip()
+        return send_pywhatkit(message, phone)
+
+    return False, f"Unknown provider: {provider}"
+
+
+def is_market_day(now: dt.datetime) -> bool:
+    return now.weekday() < 5
+
+
+def load_config(path: Path) -> dict:
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError("config.json must be a JSON object")
+    data.setdefault("shared", {})
+    data.setdefault("routes", [])
+    data.setdefault("stock_master", [])
+    return data
+
+
+def validate_route(route: dict, dry_run: bool) -> list[str]:
+    errs = []
+    name = route.get("name") or "route"
+    watchlist = [str(x).strip() for x in (route.get("watchlist") or []) if str(x).strip()]
+    if not watchlist:
+        errs.append(f"[{name}] watchlist is empty")
+    if dry_run:
+        return errs
+
+    provider = (route.get("provider") or "twilio_whatsapp").strip().lower()
+    if provider == "twilio_whatsapp":
+        tw = route.get("twilio") or {}
+        sid = _env_or(tw.get("account_sid", ""), "TWILIO_ACCOUNT_SID")
+        token = _env_or(tw.get("auth_token", ""), "TWILIO_AUTH_TOKEN")
+        from_no = _env_or(tw.get("from_number", ""), "TWILIO_FROM_NUMBER") or "whatsapp:+14155238886"
+        to_no = _env_or(tw.get("to_number", ""), "TWILIO_TO_NUMBER") or str(route.get("phone", "")).strip()
+        if not sid:
+            errs.append(f"[{name}] Twilio account_sid is missing")
+        if not token:
+            errs.append(f"[{name}] Twilio auth_token is missing")
+        if not from_no:
+            errs.append(f"[{name}] Twilio from_number is missing (sandbox: whatsapp:+14155238886)")
+        if not to_no or "X" in to_no.upper():
+            errs.append(f"[{name}] Twilio to_number/phone is missing")
+    elif provider == "telegram":
+        tg = route.get("telegram") or {}
+        if not str(tg.get("bot_token", "")).strip():
+            errs.append(f"[{name}] Telegram bot_token is missing")
+        if not str(tg.get("chat_id", "")).strip():
+            errs.append(f"[{name}] Telegram chat_id is missing")
+    elif provider == "callmebot":
+        cb = route.get("callmebot") or {}
+        apikey = str(cb.get("apikey", route.get("apikey", ""))).strip()
+        phone = str(route.get("phone", "")).strip()
+        if not phone or "X" in phone:
+            errs.append(f"[{name}] phone is missing")
+        if not apikey or "APIKEY" in apikey.upper():
+            errs.append(f"[{name}] CallMeBot apikey is missing")
+    elif provider == "pywhatkit":
+        phone = str(route.get("phone", "")).strip()
+        if not phone or "X" in phone:
+            errs.append(f"[{name}] phone is missing for pywhatkit")
+    else:
+        errs.append(f"[{name}] unknown provider '{provider}'")
+    return errs
+
+
+def run_alerts(config_path: Path, dry_run: bool = False, force: bool = False) -> dict:
+    config = load_config(config_path)
+    shared = config.get("shared", {}) or {}
+    routes = config.get("routes", []) or []
+    now = dt.datetime.now()
+
+    result = {"ok": True, "dry_run": dry_run, "now": now.isoformat(), "routes": [], "skipped": False, "message": ""}
+
+    if shared.get("weekdays_only", True) and not is_market_day(now) and not force and not dry_run:
+        result["skipped"] = True
+        result["message"] = f"{now.strftime('%Y-%m-%d')} is not a weekday. Use --force to override."
+        return result
+
+    enabled_routes = [r for r in routes if r.get("enabled", True)]
+    if not enabled_routes:
+        result["ok"] = False
+        result["message"] = "No enabled routes found in config."
+        return result
+
+    errors = []
+    for r in enabled_routes:
+        errors.extend(validate_route(r, dry_run=dry_run))
+    if errors:
+        result["ok"] = False
+        result["message"] = "Configuration errors:\n" + "\n".join(errors)
+        return result
+
+    # name lookup from master list
+    master = {str(m.get("ticker")): str(m.get("name")) for m in (config.get("stock_master") or []) if m.get("ticker")}
+    # also allow per-route names
+    cache: dict[str, Quote] = {}
+    any_fail = False
+    for route in enabled_routes:
+        name = route.get("name") or "route"
+        watchlist = [str(t).strip() for t in (route.get("watchlist") or []) if str(t).strip()]
+        wl_names = route.get("watchlist_names") or []
+        quotes = []
+        for idx, ticker in enumerate(watchlist):
+            display = None
+            if idx < len(wl_names) and str(wl_names[idx]).strip():
+                display = str(wl_names[idx]).strip()
+            elif ticker in master:
+                display = master[ticker]
+            if ticker not in cache:
+                try:
+                    cache[ticker] = fetch_quote(ticker, display_name=display)
+                except Exception as e:
+                    cache[ticker] = Quote(ticker=ticker, name=display or ticker, price=None, prev_close=None, currency="")
+                    print(f"[warn] failed to fetch {ticker}: {e}", file=sys.stderr)
+            else:
+                # keep cached but ensure display name if we have one
+                q = cache[ticker]
+                if display and q.name == q.ticker:
+                    cache[ticker] = Quote(q.ticker, display, q.price, q.prev_close, q.currency)
+            quotes.append(cache[ticker])
+
+        message = build_message(quotes, route, shared, now=now)
+        route_result = {
+            "name": name,
+            "provider": route.get("provider", ""),
+            "phone": route.get("phone", "") or (route.get("twilio", {}) or {}).get("to_number", "") or (route.get("telegram", {}) or {}).get("chat_id", ""),
+            "watchlist": watchlist,
+            "message": message,
+            "sent": False,
+            "status": "",
+        }
+
+        if dry_run:
+            route_result["status"] = "dry-run (not sent)"
+        else:
+            ok, status = send_message(route, message)
+            route_result["sent"] = ok
+            route_result["status"] = status
+            if not ok:
+                any_fail = True
+        result["routes"].append(route_result)
+
+    result["ok"] = not any_fail
+    return result
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description="Send stock alerts from config.json")
+    p.add_argument("--config", default=str(DEFAULT_CONFIG), help="Path to config.json")
+    p.add_argument("--dry-run", action="store_true", help="Preview messages without sending")
+    p.add_argument("--force", action="store_true", help="Run even on weekends")
+    args = p.parse_args()
+
+    res = run_alerts(Path(args.config), dry_run=args.dry_run, force=args.force)
+
+    if res.get("skipped"):
+        print(f"[skip] {res['message']}")
+        return 0
+    if not res.get("ok") and not res.get("routes"):
+        print(res.get("message") or "Error")
+        return 2
+
+    for rr in res.get("routes", []):
+        print(f"\n===== {rr['name']} -> {rr['phone']} ({rr['provider']}) =====")
+        print(rr["message"])
+        print("STATUS:", rr["status"])
+
+    if args.dry_run:
+        print("\n[dry-run] No messages were sent.")
+    return 0 if res.get("ok") else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
