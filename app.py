@@ -8,6 +8,7 @@ import requests
 import streamlit as st
 
 from stock_alert import DEFAULT_CONFIG, load_config, run_alerts, send_message
+from sheet_store import is_sheet_configured, load_config_from_sheet, save_config_to_sheet
 
 APP_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = APP_DIR / "config.json"
@@ -31,13 +32,21 @@ st.markdown(
 
 
 def read_config() -> dict:
+    if is_sheet_configured():
+        try:
+            return load_config_from_sheet()
+        except Exception as e:
+            st.warning(f"Google Sheet read failed, using local config. ({e})")
     if not CONFIG_PATH.exists():
         return load_config(DEFAULT_CONFIG)
     return load_config(CONFIG_PATH)
 
 
 def save_config(config: dict) -> None:
+    # local backup always
     CONFIG_PATH.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
+    if is_sheet_configured():
+        save_config_to_sheet(config)
 
 
 def github_save_config(config: dict) -> tuple[bool, str]:
@@ -194,16 +203,17 @@ with h2:
     with st.container(border=True):
         st.markdown("**Quick actions**")
         qa1, qa2, qa3 = st.columns(3)
-        if qa1.button("Save local", width="stretch"):
+        if qa1.button("Save config", width="stretch"):
             save_config(config)
-            st.success("Saved locally.")
-        if qa2.button("Save GitHub", width="stretch"):
+            st.success("Saved." + (" (Google Sheet)" if is_sheet_configured() else " (local)"))
+        if qa2.button("Save to GitHub", width="stretch"):
             save_config(config)
             ok, msg = github_save_config(config)
             (st.success if ok else st.error)(msg)
         if qa3.button("Logout", width="stretch"):
             st.session_state["authenticated"] = False
             st.rerun()
+        st.caption("Storage: " + ("Google Sheet (private)" if is_sheet_configured() else "Local JSON (configure Google Sheet for hosted use)"))
 
 # Summary
 s1, s2, s3, s4 = st.columns(4)

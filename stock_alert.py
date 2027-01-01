@@ -332,6 +332,19 @@ def is_holiday(now: dt.datetime, holidays: list[str]) -> bool:
 
 
 def load_config(path: Path) -> dict:
+    # Prefer Google Sheet when configured (works on GitHub Actions / hosted)
+    try:
+        from sheet_store import is_sheet_configured, load_config_from_sheet
+        if is_sheet_configured():
+            data = load_config_from_sheet()
+            if isinstance(data, dict):
+                data.setdefault("shared", {})
+                data.setdefault("routes", [])
+                data.setdefault("stock_master", [])
+                return data
+    except Exception:
+        pass
+
     with open(path, "r", encoding="utf-8") as f:
         data = json.load(f)
     if not isinstance(data, dict):
