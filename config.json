@@ -54,10 +54,10 @@
   ],
   "routes": [
     {
-      "name": "Phone 1 - 9659654697",
+      "name": "Phone 1 - XXXXXXXXXX",
       "enabled": true,
       "provider": "twilio_whatsapp",
-      "phone": "919659654697",
+      "phone": "91XXXXXXXXXX",
       "watchlist": [
         "ITC.NS",
         "TCS.NS",
@@ -78,7 +78,7 @@
         "account_sid": "PASTE_TWILIO_ACCOUNT_SID_OR_USE_ENV",
         "auth_token": "PASTE_TWILIO_AUTH_TOKEN_OR_USE_ENV",
         "from_number": "whatsapp:+14155238886",
-        "to_number": "whatsapp:+919659654697"
+        "to_number": "whatsapp:+91XXXXXXXXXX"
       },
       "telegram": {
         "bot_token": "",
@@ -94,10 +94,10 @@
       ]
     },
     {
-      "name": "Phone 2 - 8667693887",
+      "name": "Phone 2 - XXXXXXXXXX",
       "enabled": false,
       "provider": "callmebot",
-      "phone": "918667693887",
+      "phone": "91XXXXXXXXXX",
       "watchlist": [
         "TMPV.NS",
         "TMCV.NS",
@@ -113,10 +113,10 @@
         "GoldBees"
       ],
       "twilio": {
-        "account_sid": "",
-        "auth_token": "",
+        "account_sid": "PASTE_TWILIO_ACCOUNT_SID_OR_USE_ENV",
+        "auth_token": "PASTE_TWILIO_AUTH_TOKEN_OR_USE_ENV",
         "from_number": "whatsapp:+14155238886",
-        "to_number": "whatsapp:+918667693887"
+        "to_number": "whatsapp:+91XXXXXXXXXX"
       },
       "telegram": {
         "bot_token": "",
