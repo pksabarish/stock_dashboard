@@ -50,10 +50,10 @@ def save_config(config: dict) -> None:
 
 
 def github_save_config(config: dict) -> tuple[bool, str]:
-    token = os.environ.get("GITHUB_TOKEN") or st.secrets.get("GITHUB_TOKEN", "")
-    repo = os.environ.get("GITHUB_REPO") or st.secrets.get("GITHUB_REPO", "")
-    branch = os.environ.get("GITHUB_BRANCH") or st.secrets.get("GITHUB_BRANCH", "main")
-    path = os.environ.get("GITHUB_CONFIG_PATH") or st.secrets.get("GITHUB_CONFIG_PATH", "config.json")
+    token = os.environ.get("GITHUB_TOKEN") or _secret("GITHUB_TOKEN", "")
+    repo = os.environ.get("GITHUB_REPO") or _secret("GITHUB_REPO", "")
+    branch = os.environ.get("GITHUB_BRANCH") or _secret("GITHUB_BRANCH", "main")
+    path = os.environ.get("GITHUB_CONFIG_PATH") or _secret("GITHUB_CONFIG_PATH", "config.json")
     if not token or not repo:
         return False, "Missing GITHUB_TOKEN or GITHUB_REPO. Add them in Streamlit secrets."
 
@@ -147,26 +147,31 @@ def load_route_into_form(route: dict):
     st.session_state["form_extra_tickers"] = ", ".join(extras)
     tw = route.get("twilio") or {}
     tg = route.get("telegram") or {}
-    cb = route.get("callmebot") or {}
     st.session_state["form_tw_sid"] = tw.get("account_sid", "")
     st.session_state["form_tw_token"] = tw.get("auth_token", "")
     st.session_state["form_tw_from"] = tw.get("from_number", "whatsapp:+14155238886")
     st.session_state["form_tw_to"] = tw.get("to_number", "")
     st.session_state["form_tg_token"] = tg.get("bot_token", "")
     st.session_state["form_tg_chat"] = tg.get("chat_id", "")
-    st.session_state["form_cb_key"] = cb.get("apikey", "")
 
 
 def clear_form():
-    for k in ["form_name","form_provider","form_enabled","form_phone","form_times","form_stock_labels","form_extra_tickers","form_tw_sid","form_tw_token","form_tw_from","form_tw_to","form_tg_token","form_tg_chat","form_cb_key"]:
+    for k in ["form_name","form_provider","form_enabled","form_phone","form_times","form_stock_labels","form_extra_tickers","form_tw_sid","form_tw_token","form_tw_from","form_tw_to","form_tg_token","form_tg_chat"]:
         st.session_state.pop(k, None)
     st.session_state["edit_route_index"] = None
     st.session_state["form_nonce"] += 1
 
 
+def _secret(name: str, default: str = "") -> str:
+    try:
+        return str(st.secrets.get(name, os.environ.get(name, default)))
+    except Exception:
+        return os.environ.get(name, default)
+
+
 def check_auth() -> bool:
-    user = st.secrets.get("APP_USER", os.environ.get("APP_USER", "sabarish"))
-    pwd = st.secrets.get("APP_PASSWORD", os.environ.get("APP_PASSWORD", "Sabarish001"))
+    user = _secret("APP_USER", "sabarish")
+    pwd = _secret("APP_PASSWORD", "Sabarish001")
     if st.session_state.get("authenticated"):
         return True
     st.title("Stock alert dashboard")
@@ -303,7 +308,6 @@ with tab_routes:
                     st.write(f"Twilio To: {tw.get('to_number','')}")
                     st.write(f"Telegram chat ID: {tg.get('chat_id','')}")
                     st.write(f"Telegram token: {mask(tg.get('bot_token',''))}")
-                    st.write(f"CallMeBot key: {mask(cb.get('apikey',''))}")
 
             a1, a2, a3, a4 = st.columns(4)
             if a1.button("Edit this route", width="stretch"):
@@ -348,7 +352,11 @@ with tab_edit:
     with st.form("route_form"):
         c1, c2 = st.columns(2)
         name = c1.text_input("Route name", value=st.session_state.get("form_name", ""), placeholder="My number / Friend name")
-        provider = c2.selectbox("Provider", ["twilio_whatsapp", "telegram", "callmebot"], index=["twilio_whatsapp","telegram","callmebot"].index(st.session_state.get("form_provider","twilio_whatsapp")))
+        provider_options = ["twilio_whatsapp", "telegram"]
+        current_provider = st.session_state.get("form_provider","twilio_whatsapp")
+        if current_provider not in provider_options:
+            current_provider = "twilio_whatsapp"
+        provider = c2.selectbox("Provider", provider_options, index=provider_options.index(current_provider))
         enabled = st.checkbox("Enabled", value=bool(st.session_state.get("form_enabled", True)))
         times_raw = st.text_input("Send times (IST, comma separated)", value=st.session_state.get("form_times", "09:30, 12:00, 15:00"), placeholder="09:30, 12:00, 15:00")
 
@@ -359,7 +367,7 @@ with tab_edit:
         st.markdown("**Destination / account details**")
         phone = st.text_input("Phone number (reference)", value=st.session_state.get("form_phone", ""), placeholder="919659654697")
 
-        tw_sid = tw_token = tw_from = tw_to = tg_token = tg_chat = cb_key = ""
+        tw_sid = tw_token = tw_from = tw_to = tg_token = tg_chat = ""
         if provider == "twilio_whatsapp":
             tw_sid = st.text_input("Twilio Account SID", value=st.session_state.get("form_tw_sid", ""))
             tw_token = st.text_input("Twilio Auth Token", value=st.session_state.get("form_tw_token", ""), type="password")
@@ -368,8 +376,6 @@ with tab_edit:
         elif provider == "telegram":
             tg_token = st.text_input("Telegram bot token", value=st.session_state.get("form_tg_token", ""), type="password")
             tg_chat = st.text_input("Telegram chat ID", value=st.session_state.get("form_tg_chat", ""))
-        else:
-            cb_key = st.text_input("CallMeBot API key", value=st.session_state.get("form_cb_key", ""), type="password")
 
         b1, b2, b3 = st.columns(3)
         save_btn = b1.form_submit_button("Save route", type="primary", width="stretch")
@@ -396,18 +402,13 @@ with tab_edit:
         if provider == "twilio_whatsapp":
             if not tw_to.strip() or "X" in tw_to.upper():
                 errors.append("Twilio To number is required (whatsapp:+91...).")
-            if not (tw_sid.strip() or os.environ.get("TWILIO_ACCOUNT_SID") or st.secrets.get("TWILIO_ACCOUNT_SID", "")):
+            if not (tw_sid.strip() or os.environ.get("TWILIO_ACCOUNT_SID") or _secret("TWILIO_ACCOUNT_SID", "")):
                 errors.append("Twilio SID is required (or set TWILIO_ACCOUNT_SID secret).")
-            if not (tw_token.strip() or os.environ.get("TWILIO_AUTH_TOKEN") or st.secrets.get("TWILIO_AUTH_TOKEN", "")):
+            if not (tw_token.strip() or os.environ.get("TWILIO_AUTH_TOKEN") or _secret("TWILIO_AUTH_TOKEN", "")):
                 errors.append("Twilio Auth Token is required (or set TWILIO_AUTH_TOKEN secret).")
         elif provider == "telegram":
             if not tg_token.strip() or not tg_chat.strip():
                 errors.append("Telegram token and chat ID are required.")
-        else:
-            if not phone.strip() or "X" in phone.upper():
-                errors.append("Phone number is required for CallMeBot.")
-            if not cb_key.strip():
-                errors.append("CallMeBot API key is required.")
 
         if errors:
             for e in errors:
@@ -423,7 +424,6 @@ with tab_edit:
                 "schedule_times": parse_times(times_raw),
                 "twilio": {"account_sid": tw_sid.strip(), "auth_token": tw_token.strip(), "from_number": tw_from.strip() or "whatsapp:+14155238886", "to_number": tw_to.strip()},
                 "telegram": {"bot_token": tg_token.strip(), "chat_id": tg_chat.strip()},
-                "callmebot": {"apikey": cb_key.strip()},
             }
             if editing_idx is not None and 0 <= editing_idx < len(routes):
                 routes[editing_idx] = route

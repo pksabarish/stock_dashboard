@@ -239,16 +239,6 @@ def _http_get(url: str, timeout: int = 30) -> tuple[bool, str]:
         return False, f"Request error: {e} {body[:300]}".strip()
 
 
-def send_whatsapp_callmebot(message: str, phone: str, apikey: str, timeout: int = 30) -> tuple[bool, str]:
-    url = (
-        "https://api.callmebot.com/whatsapp.php"
-        f"?phone={urllib.parse.quote_plus(phone)}"
-        f"&text={urllib.parse.quote_plus(message)}"
-        f"&apikey={urllib.parse.quote_plus(apikey)}"
-    )
-    return _http_get(url, timeout=timeout)
-
-
 def send_twilio_whatsapp(message: str, account_sid: str, auth_token: str, from_number: str, to_number: str, timeout: int = 30) -> tuple[bool, str]:
     # from_number/to_number should look like: whatsapp:+14155238886 / whatsapp:+919876543210
     url = f"https://api.twilio.com/2010-04-01/Accounts/{account_sid}/Messages.json"
@@ -262,23 +252,6 @@ def send_telegram(message: str, bot_token: str, chat_id: str, timeout: int = 30)
     url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
     # Use POST to avoid URL length issues
     return _http_post_form(url, {"chat_id": chat_id, "text": message}, timeout=timeout)
-
-
-def send_pywhatkit(message: str, phone: str, wait_time: int = 15, tab_close: bool = True) -> tuple[bool, str]:
-    """Send via WhatsApp Web (no API key). Requires WhatsApp Web logged in on this PC/browser."""
-    try:
-        import pywhatkit  # type: ignore
-    except Exception:
-        return False, "pywhatkit is not installed. Run: pip install pywhatkit"
-    try:
-        # phone should be like +919659654697
-        p = phone.strip()
-        if not p.startswith("+"):
-            p = "+" + p
-        pywhatkit.sendwhatmsg_instantly(p, message, wait_time=wait_time, tab_close=tab_close, close_time=3)
-        return True, "Sent via WhatsApp Web (pywhatkit)."
-    except Exception as e:
-        return False, f"pywhatkit error: {e}"
 
 
 def _env_or(value: str, env_name: str) -> str:
@@ -309,17 +282,7 @@ def send_message(route: dict, message: str) -> tuple[bool, str]:
         tg = route.get("telegram") or {}
         return send_telegram(message, str(tg.get("bot_token", "")).strip(), str(tg.get("chat_id", "")).strip())
 
-    if provider == "callmebot":
-        cb = route.get("callmebot") or {}
-        phone = str(route.get("phone", "")).strip()
-        apikey = str(cb.get("apikey", route.get("apikey", ""))).strip()
-        return send_whatsapp_callmebot(message, phone, apikey)
-
-    if provider == "pywhatkit":
-        phone = str(route.get("phone", "")).strip()
-        return send_pywhatkit(message, phone)
-
-    return False, f"Unknown provider: {provider}"
+    return False, f"Unknown provider: {provider}. Supported: twilio_whatsapp, telegram"
 
 
 def is_market_day(now: dt.datetime) -> bool:
@@ -385,20 +348,8 @@ def validate_route(route: dict, dry_run: bool) -> list[str]:
             errs.append(f"[{name}] Telegram bot_token is missing")
         if not str(tg.get("chat_id", "")).strip():
             errs.append(f"[{name}] Telegram chat_id is missing")
-    elif provider == "callmebot":
-        cb = route.get("callmebot") or {}
-        apikey = str(cb.get("apikey", route.get("apikey", ""))).strip()
-        phone = str(route.get("phone", "")).strip()
-        if not phone or "X" in phone:
-            errs.append(f"[{name}] phone is missing")
-        if not apikey or "APIKEY" in apikey.upper():
-            errs.append(f"[{name}] CallMeBot apikey is missing")
-    elif provider == "pywhatkit":
-        phone = str(route.get("phone", "")).strip()
-        if not phone or "X" in phone:
-            errs.append(f"[{name}] phone is missing for pywhatkit")
     else:
-        errs.append(f"[{name}] unknown provider '{provider}'")
+        errs.append(f"[{name}] unknown provider '{provider}' (supported: twilio_whatsapp, telegram)")
     return errs
 
 

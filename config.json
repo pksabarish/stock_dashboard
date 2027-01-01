@@ -86,9 +86,6 @@
         "bot_token": "",
         "chat_id": ""
       },
-      "callmebot": {
-        "apikey": "PASTE_APIKEY_FOR_9659654697"
-      },
       "schedule_times": [
         "09:30",
         "12:00",
@@ -98,7 +95,7 @@
     {
       "name": "Phone 2 - XXXXXXXXXX",
       "enabled": false,
-      "provider": "callmebot",
+      "provider": "twilio_whatsapp",
       "phone": "91XXXXXXXXXX",
       "watchlist": [
         "TMPV.NS",
@@ -123,9 +120,6 @@
       "telegram": {
         "bot_token": "",
         "chat_id": ""
-      },
-      "callmebot": {
-        "apikey": "PASTE_APIKEY_FOR_8667693887"
       },
       "schedule_times": [
         "09:30"

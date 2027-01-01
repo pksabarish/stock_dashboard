@@ -81,7 +81,7 @@ def load_config_from_sheet() -> dict:
     routes_ws = _ws(sh, "routes", [
         "name","enabled","provider","phone","watchlist","watchlist_names","schedule_times",
         "twilio_account_sid","twilio_auth_token","twilio_from_number","twilio_to_number",
-        "telegram_bot_token","telegram_chat_id","callmebot_apikey"
+        "telegram_bot_token","telegram_chat_id"
     ])
 
     # settings
@@ -143,9 +143,7 @@ def load_config_from_sheet() -> dict:
                 "bot_token": str(row.get("telegram_bot_token", "")).strip(),
                 "chat_id": str(row.get("telegram_chat_id", "")).strip(),
             },
-            "callmebot": {
-                "apikey": str(row.get("callmebot_apikey", "")).strip(),
-            },
+
         }
         routes.append(route)
 
@@ -164,7 +162,7 @@ def save_config_to_sheet(config: dict) -> tuple[bool, str]:
     routes_ws = _ws(sh, "routes", [
         "name","enabled","provider","phone","watchlist","watchlist_names","schedule_times",
         "twilio_account_sid","twilio_auth_token","twilio_from_number","twilio_to_number",
-        "telegram_bot_token","telegram_chat_id","callmebot_apikey"
+        "telegram_bot_token","telegram_chat_id"
     ])
 
     shared = config.get("shared", {}) or {}
@@ -183,7 +181,6 @@ def save_config_to_sheet(config: dict) -> tuple[bool, str]:
     for r in (config.get("routes") or []):
         tw = r.get("twilio") or {}
         tg = r.get("telegram") or {}
-        cb = r.get("callmebot") or {}
         route_rows.append([
             r.get("name", ""),
             "TRUE" if r.get("enabled", True) else "FALSE",
@@ -198,8 +195,7 @@ def save_config_to_sheet(config: dict) -> tuple[bool, str]:
             tw.get("to_number", ""),
             tg.get("bot_token", ""),
             tg.get("chat_id", ""),
-            cb.get("apikey", ""),
         ])
-    _clear_and_write(routes_ws, ["name","enabled","provider","phone","watchlist","watchlist_names","schedule_times","twilio_account_sid","twilio_auth_token","twilio_from_number","twilio_to_number","telegram_bot_token","telegram_chat_id","callmebot_apikey"], route_rows)
+    _clear_and_write(routes_ws, ["name","enabled","provider","phone","watchlist","watchlist_names","schedule_times","twilio_account_sid","twilio_auth_token","twilio_from_number","twilio_to_number","telegram_bot_token","telegram_chat_id"], route_rows)
 
     return True, "Saved config to Google Sheet."
