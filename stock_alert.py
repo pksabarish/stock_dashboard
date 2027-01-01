@@ -173,34 +173,30 @@ def build_message(quotes: list[Quote], route: dict, shared: dict, now: Optional[
     now = now or _now_ist()
     date_str = now.strftime("%a, %d %b %Y")
     time_str = now.strftime("%I:%M %p")
-    label = route.get("market_label") or route.get("name") or shared.get("market_label", "Watchlist")
     drop_th = float(route.get("drop_threshold_pct", shared.get("drop_threshold_pct", -1.0)))
     rise_th = float(route.get("rise_threshold_pct", shared.get("rise_threshold_pct", 1.0)))
 
-    lines = [f"Market Watch ({label})", f"{date_str} | {time_str}", ""]
+    lines = [f"{date_str} | {time_str}", ""]
     dips = []
     ups = []
     for i, q in enumerate(quotes, start=1):
         tag = _movement_tag(q, drop_th, rise_th)
-        lines.append(f"{i}) {q.name} ({q.ticker})")
-        lines.append(f"   Price: {_fmt_price(q.price, q.currency)}")
-        lines.append(f"   Change: {_fmt_change(q)}{tag}")
+        lines.append(f"{i}. {q.name} - {_fmt_price(q.price, q.currency)} - {_fmt_change(q)}{tag}")
         if q.change_pct is not None:
             if q.change_pct <= drop_th:
                 dips.append(q)
             elif q.change_pct >= rise_th:
                 ups.append(q)
 
+    # Summary: top 3 down stocks
+    down_sorted = sorted([q for q in quotes if (q.change_pct is not None and q.change_pct < 0)], key=lambda x: x.change_pct)
     lines.append("")
-    lines.append("Summary (info only):")
-    if not dips and not ups:
-        lines.append("- No big moves beyond thresholds.")
-    if dips:
-        dips_sorted = sorted(dips, key=lambda x: (x.change_pct or 0.0))
-        lines.append("- Down: " + ", ".join(f"{d.name} ({d.change_pct:+.2f}%)" for d in dips_sorted))
-    if ups:
-        ups_sorted = sorted(ups, key=lambda x: (x.change_pct or 0.0), reverse=True)
-        lines.append("- Up: " + ", ".join(f"{u.name} ({u.change_pct:+.2f}%)" for u in ups_sorted))
+    lines.append("Summary (Top 3 Down):")
+    if down_sorted:
+        for q in down_sorted[:3]:
+            lines.append(f"- {q.name} ({q.change_pct:+.2f}%)")
+    else:
+        lines.append("- No down stocks")
     return "\n".join(lines)
 
 
