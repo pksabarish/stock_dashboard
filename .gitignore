@@ -2,3 +2,6 @@ __pycache__/
 *.pyc
 .env
 config.local.json
+sent_log.json
+.tmp_test_config.json
+

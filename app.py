@@ -7,7 +7,7 @@ import pandas as pd
 import requests
 import streamlit as st
 
-from stock_alert import DEFAULT_CONFIG, load_config, run_alerts
+from stock_alert import DEFAULT_CONFIG, load_config, run_alerts, send_message
 
 APP_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = APP_DIR / "config.json"
@@ -155,7 +155,30 @@ def clear_form():
     st.session_state["form_nonce"] += 1
 
 
+def check_auth() -> bool:
+    user = st.secrets.get("APP_USER", os.environ.get("APP_USER", "sabarish"))
+    pwd = st.secrets.get("APP_PASSWORD", os.environ.get("APP_PASSWORD", "Sabarish001"))
+    if st.session_state.get("authenticated"):
+        return True
+    st.title("Stock alert dashboard")
+    st.caption("Sign in to manage alerts.")
+    with st.container(border=True):
+        u = st.text_input("Username")
+        p = st.text_input("Password", type="password")
+        if st.button("Sign in", type="primary"):
+            if u == str(user) and p == str(pwd):
+                st.session_state["authenticated"] = True
+                st.rerun()
+            else:
+                st.error("Invalid username or password.")
+    st.caption("Set APP_USER and APP_PASSWORD in Streamlit secrets for production.")
+    return False
+
+
 ensure_state()
+if not check_auth():
+    st.stop()
+
 config = read_config()
 shared = config.setdefault("shared", {})
 routes = config.setdefault("routes", [])
@@ -170,14 +193,17 @@ with h1:
 with h2:
     with st.container(border=True):
         st.markdown("**Quick actions**")
-        qa1, qa2 = st.columns(2)
-        if qa1.button("Save config locally", width="stretch"):
+        qa1, qa2, qa3 = st.columns(3)
+        if qa1.button("Save local", width="stretch"):
             save_config(config)
             st.success("Saved locally.")
-        if qa2.button("Save to GitHub", width="stretch"):
+        if qa2.button("Save GitHub", width="stretch"):
             save_config(config)
             ok, msg = github_save_config(config)
             (st.success if ok else st.error)(msg)
+        if qa3.button("Logout", width="stretch"):
+            st.session_state["authenticated"] = False
+            st.rerun()
 
 # Summary
 s1, s2, s3, s4 = st.columns(4)
@@ -269,19 +295,23 @@ with tab_routes:
                     st.write(f"Telegram token: {mask(tg.get('bot_token',''))}")
                     st.write(f"CallMeBot key: {mask(cb.get('apikey',''))}")
 
-            a1, a2, a3 = st.columns(3)
+            a1, a2, a3, a4 = st.columns(4)
             if a1.button("Edit this route", width="stretch"):
                 st.session_state["edit_route_index"] = selected_idx
                 load_route_into_form(r)
                 st.success("Route loaded into the Add / edit form.")
-            if a2.button("Delete this route", width="stretch"):
+            if a2.button("Send test message", width="stretch"):
+                test_msg = f"Test message from Stock Alert Dashboard\nRoute: {r.get('name')}\nDestination: {route_destination(r)}\nThis confirms your Twilio/WhatsApp setup is working."
+                ok, status = send_message(r, test_msg)
+                (st.success if ok else st.error)(f"Test result: {status}")
+            if a3.button("Delete this route", width="stretch"):
                 removed = routes.pop(selected_idx)
                 config["routes"] = routes
                 save_config(config)
                 st.session_state["selected_route_index"] = 0
                 st.success(f"Deleted {removed.get('name','route')}")
                 st.rerun()
-            if a3.button("Duplicate route", width="stretch"):
+            if a4.button("Duplicate route", width="stretch"):
                 clone = json.loads(json.dumps(r))
                 clone["name"] = f"{clone.get('name','Route')} copy"
                 routes.append(clone)
@@ -541,6 +571,20 @@ with tab_test:
                     with st.expander(title, expanded=True):
                         st.write(f"Status: {status}")
                         st.code(rr["message"], language="text")
+
+        st.markdown("**Last sent log**")
+        log_path = APP_DIR / "sent_log.json"
+        if log_path.exists():
+            try:
+                logs = json.loads(log_path.read_text(encoding="utf-8"))
+            except Exception:
+                logs = []
+            if logs:
+                st.dataframe(pd.DataFrame(logs)[:30], width="stretch", hide_index=True)
+            else:
+                st.info("No log entries yet.")
+        else:
+            st.info("No log entries yet.")
 
 st.divider()
 st.caption("Tip: Use ‘Save to GitHub’ after changes so GitHub Actions uses the latest config. Keep tokens in secrets (not in public config).")

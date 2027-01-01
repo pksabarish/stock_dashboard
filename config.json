@@ -8,7 +8,9 @@
       "12:00",
       "15:00"
     ],
-    "market_label": "Indian Share Market"
+    "market_label": "Indian Share Market",
+    "holidays": [],
+    "notify_only_big_move_pct": 0
   },
   "stock_master": [
     {

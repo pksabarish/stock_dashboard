@@ -94,15 +94,18 @@ def _fmt_change(q: Quote) -> str:
     return f"{direction} {sign}{q.change:.2f} ({sign}{q.change_pct:.2f}%)"
 
 
-def _movement_tag(q: Quote, drop_th: float, rise_th: float) -> str:
+def _movement_tag(q: Quote, drop_th: float, rise_th: float, big_move_pct: float = 0.0) -> str:
     pct = q.change_pct
     if pct is None:
         return ""
+    tags = []
     if pct <= drop_th:
-        return " [DIP]"
+        tags.append("DIP")
     if pct >= rise_th:
-        return " [RISE]"
-    return ""
+        tags.append("RISE")
+    if big_move_pct and abs(pct) >= abs(big_move_pct):
+        tags.append("BIG MOVE")
+    return f" [{', '.join(tags)}]" if tags else ""
 
 
 def fetch_quote(ticker: str, display_name: str | None = None) -> Quote:
@@ -175,12 +178,13 @@ def build_message(quotes: list[Quote], route: dict, shared: dict, now: Optional[
     time_str = now.strftime("%I:%M %p")
     drop_th = float(route.get("drop_threshold_pct", shared.get("drop_threshold_pct", -1.0)))
     rise_th = float(route.get("rise_threshold_pct", shared.get("rise_threshold_pct", 1.0)))
+    big_move_pct = float(route.get("notify_only_big_move_pct", shared.get("notify_only_big_move_pct", 0.0)) or 0.0)
 
     lines = [f"{date_str} | {time_str}", ""]
     dips = []
     ups = []
     for i, q in enumerate(quotes, start=1):
-        tag = _movement_tag(q, drop_th, rise_th)
+        tag = _movement_tag(q, drop_th, rise_th, big_move_pct=big_move_pct)
         lines.append(f"{i}. {q.name} - {_fmt_price(q.price, q.currency)} - {_fmt_change(q)}{tag}")
         if q.change_pct is not None:
             if q.change_pct <= drop_th:
@@ -322,6 +326,11 @@ def is_market_day(now: dt.datetime) -> bool:
     return now.weekday() < 5
 
 
+def is_holiday(now: dt.datetime, holidays: list[str]) -> bool:
+    today = now.strftime("%Y-%m-%d")
+    return today in {str(h).strip() for h in (holidays or [])}
+
+
 def load_config(path: Path) -> dict:
     with open(path, "r", encoding="utf-8") as f:
         data = json.load(f)
@@ -395,6 +404,21 @@ def _route_times(route: dict, shared: dict) -> list[str]:
     return out
 
 
+def append_log(config_path: Path, entry: dict) -> None:
+    log_path = config_path.parent / "sent_log.json"
+    logs = []
+    if log_path.exists():
+        try:
+            logs = json.loads(log_path.read_text(encoding="utf-8"))
+            if not isinstance(logs, list):
+                logs = []
+        except Exception:
+            logs = []
+    logs.insert(0, entry)
+    logs = logs[:200]
+    log_path.write_text(json.dumps(logs, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
 def run_alerts(config_path: Path, dry_run: bool = False, force: bool = False, at_time: str | None = None) -> dict:
     config = load_config(config_path)
     shared = config.get("shared", {}) or {}
@@ -406,6 +430,10 @@ def run_alerts(config_path: Path, dry_run: bool = False, force: bool = False, at
     if shared.get("weekdays_only", True) and not is_market_day(now) and not force and not dry_run:
         result["skipped"] = True
         result["message"] = f"{now.strftime('%Y-%m-%d')} is not a weekday. Use --force to override."
+        return result
+    if is_holiday(now, shared.get("holidays") or []) and not force and not dry_run:
+        result["skipped"] = True
+        result["message"] = f"{now.strftime('%Y-%m-%d')} is configured as a market holiday. Use --force to override."
         return result
 
     enabled_routes = [r for r in routes if r.get("enabled", True)]
@@ -488,6 +516,20 @@ def run_alerts(config_path: Path, dry_run: bool = False, force: bool = False, at
             if not ok:
                 any_fail = True
         result["routes"].append(route_result)
+
+        # log
+        try:
+            append_log(config_path, {
+                "time": now.isoformat(),
+                "route": name,
+                "destination": route_result["phone"],
+                "provider": route.get("provider", ""),
+                "dry_run": dry_run,
+                "ok": bool(route_result["sent"] or dry_run),
+                "status": route_result["status"],
+            })
+        except Exception:
+            pass
 
     result["ok"] = not any_fail
     return result
