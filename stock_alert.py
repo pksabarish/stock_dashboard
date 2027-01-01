@@ -63,6 +63,47 @@ class Quote:
         return ((self.price - self.prev_close) / self.prev_close) * 100.0
 
 
+COMMON_TICKERS = {
+    "ITC": "ITC.NS",
+    "TCS": "TCS.NS",
+    "INFOSYS": "INFY.NS",
+    "INFY": "INFY.NS",
+    "TMPV": "TMPV.NS",
+    "TMCV": "TMCV.NS",
+    "CIPLA": "CIPLA.NS",
+    "DRREDDY": "DRREDDY.NS",
+    "DR REDDY": "DRREDDY.NS",
+    "WIPRO": "WIPRO.NS",
+    "GOLDBEES": "GOLDBEES.NS",
+    "GOLD BEES": "GOLDBEES.NS",
+    "RELIANCE": "RELIANCE.NS",
+    "HDFCBANK": "HDFCBANK.NS",
+    "HDFC BANK": "HDFCBANK.NS",
+    "SBIN": "SBIN.NS",
+    "SBI": "SBIN.NS",
+    "LT": "LT.NS",
+    "NIFTY": "^NSEI",
+    "NIFTY50": "^NSEI",
+    "NIFTY 50": "^NSEI",
+}
+
+
+def resolve_ticker(name: str, ticker: str = "") -> str:
+    t = str(ticker or "").strip().upper()
+    if t:
+        return t
+    n = str(name or "").strip().upper()
+    if not n:
+        return ""
+    if n in COMMON_TICKERS:
+        return COMMON_TICKERS[n]
+    # If user typed a ticker-like value in name
+    if "." in n or n.startswith("^"):
+        return n
+    # default guess: NSE stock symbol
+    return f"{n}.NS"
+
+
 def _to_float(x):
     try:
         if x is None:
@@ -447,18 +488,18 @@ def run_alerts(config_path: Path, dry_run: bool = False, force: bool = False, at
                 display = str(wl_names[idx]).strip()
             elif ticker in master:
                 display = master[ticker]
-            if ticker not in cache:
+            resolved = resolve_ticker(display or ticker, ticker)
+            if resolved not in cache:
                 try:
-                    cache[ticker] = fetch_quote(ticker, display_name=display)
+                    cache[resolved] = fetch_quote(resolved, display_name=display or ticker)
                 except Exception as e:
-                    cache[ticker] = Quote(ticker=ticker, name=display or ticker, price=None, prev_close=None, currency="")
-                    print(f"[warn] failed to fetch {ticker}: {e}", file=sys.stderr)
+                    cache[resolved] = Quote(ticker=resolved, name=display or ticker, price=None, prev_close=None, currency="")
+                    print(f"[warn] failed to fetch {resolved}: {e}", file=sys.stderr)
             else:
-                # keep cached but ensure display name if we have one
-                q = cache[ticker]
-                if display and q.name == q.ticker:
-                    cache[ticker] = Quote(q.ticker, display, q.price, q.prev_close, q.currency)
-            quotes.append(cache[ticker])
+                q = cache[resolved]
+                if (display or ticker) and q.name == q.ticker:
+                    cache[resolved] = Quote(q.ticker, display or ticker, q.price, q.prev_close, q.currency)
+            quotes.append(cache[resolved])
 
         message = build_message(quotes, route, shared, now=now)
         route_result = {
