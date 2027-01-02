@@ -303,13 +303,15 @@ with h2:
         st.markdown('<div class="workspace-title">Workspace</div>', unsafe_allow_html=True)
         storage = "Google Sheet connected" if is_sheet_configured() else "Local JSON mode"
         st.markdown(f'<div class="workspace-sub">Storage: {storage}</div>', unsafe_allow_html=True)
-        qa1, qa2 = st.columns([1.4, 1])
+        qa1, qa2, qa3 = st.columns([1.2, 0.8, 0.8])
         if qa1.button("Save config", width="stretch", type="primary"):
             with st.spinner("Saving config..."):
                 save_config(config)
             st.toast("Config saved" + (" to Google Sheet." if is_sheet_configured() else " locally."), icon="✅")
             st.success("Saved" + (" to Google Sheet." if is_sheet_configured() else " locally."))
-        if qa2.button("Logout", width="stretch"):
+        if qa2.button("Help", width="stretch"):
+            st.session_state["show_help"] = True
+        if qa3.button("Logout", width="stretch"):
             st.session_state["authenticated"] = False
             try:
                 if "auth" in st.query_params:
@@ -327,6 +329,34 @@ s3.metric("Master stocks", len(stock_master))
 s4.metric("Schedule slots", len(shared.get("schedule_times") or []))
 
 st.divider()
+
+@st.dialog("Setup checklist / Help")
+def _help_dialog():
+    st.markdown("""
+**Automatic WhatsApp alerts (Mon-Fri)**
+- GitHub Actions runs at **09:30, 12:00, 15:00 IST** (Mon-Fri)
+- Laptop can be off (runs on GitHub)
+
+**Must be OK**
+1. Code pushed to GitHub
+2. GitHub Actions secrets: `GOOGLE_SHEET_ID`, `GOOGLE_SERVICE_ACCOUNT_JSON`
+3. Google Sheet shared with service account email (Editor)
+4. `routes` sheet row has correct Twilio SID/token/from/to, stocks, times, `enabled=TRUE`
+5. WhatsApp sandbox joined from receiver number (`join percent-upper` to `+14155238886`)
+
+**Check GitHub Actions**
+- Repo -> **Actions** tab -> enable workflows if needed
+- Open **Stock WhatsApp Alert** -> **Run workflow** (`dry_run=true` to test)
+
+**Workflow permissions**
+- Repo -> Settings -> Actions -> General -> Workflow permissions
+- **Read repository contents and packages permissions** is enough for this project.
+""")
+
+if st.session_state.get("show_help"):
+    st.session_state["show_help"] = False
+    _help_dialog()
+
 tab_routes, tab_stocks, tab_test = st.tabs(["  Routes  ", "  Stocks  ", "  Test & Schedule  "])
 
 
