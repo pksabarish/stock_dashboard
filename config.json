@@ -16,20 +16,20 @@
   },
   "stock_master": [
     {
-      "name": "ITC",
-      "ticker": "ITC.NS"
-    },
-    {
       "name": "TCS",
       "ticker": "TCS.NS"
     },
     {
-      "name": "Infosys Limited",
-      "ticker": "INFY"
+      "name": "INFY",
+      "ticker": "INFOSYS"
     },
     {
       "name": "CIPLA LTD",
       "ticker": "CIPLA.NS"
+    },
+    {
+      "name": "WIPRO",
+      "ticker": "WIPRO"
     }
   ],
   "routes": [
@@ -39,16 +39,16 @@
       "provider": "twilio_whatsapp",
       "phone": "919659654697",
       "watchlist": [
-        "ITC.NS",
         "TCS.NS",
         "CIPLA.NS",
+        "INFOSYS",
         "INFY"
       ],
       "watchlist_names": [
-        "ITC",
         "TCS",
         "CIPLA LTD",
-        "Infosys Limited"
+        "INFY",
+        "INFY"
       ],
       "schedule_times": [
         "09:30",

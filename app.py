@@ -1,10 +1,8 @@
-import base64
 import json
 import os
 from pathlib import Path
 
 import pandas as pd
-import requests
 import streamlit as st
 
 from stock_alert import DEFAULT_CONFIG, load_config, resolve_ticker, run_alerts, send_message
@@ -136,31 +134,6 @@ def save_config(config: dict) -> None:
         save_config_to_sheet(config)
 
 
-def github_save_config(config: dict) -> tuple[bool, str]:
-    token = os.environ.get("GITHUB_TOKEN") or _secret("GITHUB_TOKEN", "")
-    repo = os.environ.get("GITHUB_REPO") or _secret("GITHUB_REPO", "")
-    branch = os.environ.get("GITHUB_BRANCH") or _secret("GITHUB_BRANCH", "main")
-    path = os.environ.get("GITHUB_CONFIG_PATH") or _secret("GITHUB_CONFIG_PATH", "config.json")
-    if not token or not repo:
-        return False, "Missing GITHUB_TOKEN or GITHUB_REPO. Add them in Streamlit secrets."
-
-    api = f"https://api.github.com/repos/{repo}/contents/{path}"
-    headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
-    r = requests.get(api, headers=headers, params={"ref": branch}, timeout=20)
-    sha = None
-    if r.status_code == 200:
-        sha = r.json().get("sha")
-    elif r.status_code not in (404,):
-        return False, f"GitHub read failed: {r.status_code} {r.text[:200]}"
-
-    content = json.dumps(config, ensure_ascii=False, indent=2) + "\n"
-    payload = {"message": "Update stock alert config from dashboard", "content": base64.b64encode(content.encode("utf-8")).decode("utf-8"), "branch": branch}
-    if sha:
-        payload["sha"] = sha
-    wr = requests.put(api, headers=headers, json=payload, timeout=20)
-    if wr.status_code in (200, 201):
-        return True, f"Saved to GitHub ({repo}/{path} on {branch})."
-    return False, f"GitHub save failed: {wr.status_code} {wr.text[:300]}"
 
 
 def mask(v: str) -> str:
@@ -257,8 +230,17 @@ def _secret(name: str, default: str = "") -> str:
 
 
 def check_auth() -> bool:
+    import hashlib
     user = _secret("APP_USER", "sabarish")
     pwd = _secret("APP_PASSWORD", "Sabarish001")
+    expected = hashlib.sha256(f"{user}:{pwd}".encode("utf-8")).hexdigest()[:24]
+    # persist login across refresh via query param token
+    try:
+        qp = st.query_params
+        if qp.get("auth") == expected:
+            st.session_state["authenticated"] = True
+    except Exception:
+        pass
     if st.session_state.get("authenticated"):
         return True
 
@@ -283,6 +265,10 @@ def check_auth() -> bool:
             if submitted:
                 if u == str(user) and p == str(pwd):
                     st.session_state["authenticated"] = True
+                    try:
+                        st.query_params["auth"] = expected
+                    except Exception:
+                        pass
                     st.rerun()
                 else:
                     st.error("Invalid username or password.")
@@ -325,6 +311,11 @@ with h2:
             st.success("Saved" + (" to Google Sheet." if is_sheet_configured() else " locally."))
         if qa2.button("Logout", width="stretch"):
             st.session_state["authenticated"] = False
+            try:
+                if "auth" in st.query_params:
+                    del st.query_params["auth"]
+            except Exception:
+                pass
             st.rerun()
 
 
@@ -336,226 +327,152 @@ s3.metric("Master stocks", len(stock_master))
 s4.metric("Schedule slots", len(shared.get("schedule_times") or []))
 
 st.divider()
-tab_routes, tab_edit, tab_stocks, tab_test = st.tabs(["  Routes  ", "  Add / Edit  ", "  Stocks  ", "  Test & Schedule  "])
+tab_routes, tab_stocks, tab_test = st.tabs(["  Routes  ", "  Stocks  ", "  Test & Schedule  "])
 
 
-with tab_routes:
-    left, right = st.columns([1.5, 1], gap="large")
-    with left:
-        st.markdown('<div class="section-title">Configured numbers</div>', unsafe_allow_html=True)
-        st.markdown('<div class="section-sub">Search, enable/disable, and manage your alert numbers.</div>', unsafe_allow_html=True)
-        search_route = st.text_input("Search route / number / stock", placeholder="Type name, number, or stock...")
-        if not routes:
-            st.info("No routes yet. Use the ‘Add / edit route’ tab to create one.")
-        else:
-            rows = []
-            for i, r in enumerate(routes):
-                row = {
-                    "#": i + 1,
-                    "Name": r.get("name", ""),
-                    "Number / destination": route_destination(r),
-                    "Stocks": ", ".join((r.get("watchlist_names") or r.get("watchlist") or [])[:4]) + ("..." if len((r.get("watchlist") or [])) > 4 else ""),
-                    "Times (IST)": ", ".join(r.get("schedule_times") or []),
-                    "Provider": r.get("provider", ""),
-                    "Enabled": bool(r.get("enabled", True)),
-                }
-                hay = " ".join(str(v).lower() for v in row.values())
-                if not search_route.strip() or search_route.lower().strip() in hay:
-                    rows.append(row)
-            st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
 
-            st.markdown("**Quick enable/disable**")
-            for i, r in enumerate(routes):
-                c1, c2, c3, c4 = st.columns([2.2, 2.2, 1.2, 1.2])
-                c1.write(r.get("name", f"Route {i+1}"))
-                c2.caption(route_destination(r))
-                new_enabled = c3.toggle("Enabled", value=bool(r.get("enabled", True)), key=f"enabled_{i}")
-                if new_enabled != bool(r.get("enabled", True)):
-                    routes[i]["enabled"] = new_enabled
-                    config["routes"] = routes
-                    save_config(config)
-                    st.rerun()
-                if c4.button("View", key=f"view_{i}", width="stretch"):
-                    st.session_state["selected_route_index"] = i
-
-    with right:
-        st.markdown('<div class="section-title">Route details</div>', unsafe_allow_html=True)
-        st.markdown('<div class="section-sub">Check configuration and send a test message.</div>', unsafe_allow_html=True)
-        idx_options = list(range(len(routes)))
-        if not idx_options:
-            st.info("Select or create a route to see details.")
-        else:
-            default_idx = st.session_state.get("selected_route_index", 0)
-            if default_idx not in idx_options:
-                default_idx = 0
-            selected_idx = st.selectbox(
-                "Select route",
-                options=idx_options,
-                index=default_idx,
-                format_func=lambda i: f"{i+1}. {routes[i].get('name','Route')}",
-            )
-            st.session_state["selected_route_index"] = selected_idx
-            r = routes[selected_idx]
-            tw = r.get("twilio") or {}
-            tg = r.get("telegram") or {}
-            cb = r.get("callmebot") or {}
-
-            with st.container(border=True):
-                st.markdown(f"### {r.get('name','Route')}")
-                status = "Enabled" if r.get("enabled", True) else "Disabled"
-                st.write(f"**Status:** {status}")
-                st.write(f"**Provider:** {r.get('provider','')}")
-                st.write(f"**Destination:** {route_destination(r)}")
-                st.write(f"**Times (IST):** {', '.join(r.get('schedule_times') or []) or 'Not set'}")
-                st.write("**Stocks:**")
-                names = r.get("watchlist_names") or []
-                tickers = r.get("watchlist") or []
-                for n, t in zip(names + [""] * max(0, len(tickers)-len(names)), tickers):
-                    st.write(f"- {n or t} (`{t}`)")
-
-                with st.expander("Configuration details"):
-                    st.write(f"Phone: {r.get('phone','')}")
-                    st.write(f"Twilio SID: {mask(tw.get('account_sid',''))}")
-                    st.write(f"Twilio Auth Token: {mask(tw.get('auth_token',''))}")
-                    st.write(f"Twilio From: {tw.get('from_number','')}")
-                    st.write(f"Twilio To: {tw.get('to_number','')}")
-                    st.write(f"Telegram chat ID: {tg.get('chat_id','')}")
-                    st.write(f"Telegram token: {mask(tg.get('bot_token',''))}")
-
-            a1, a2, a3, a4 = st.columns(4)
-            if a1.button("Edit this route", width="stretch"):
-                st.session_state["edit_route_index"] = selected_idx
-                load_route_into_form(r)
-                st.success("Route loaded into the Add / edit form.")
-            if a2.button("Send test message", width="stretch"):
-                test_msg = f"Test message from Stock Alert Dashboard\nRoute: {r.get('name')}\nDestination: {route_destination(r)}\nThis confirms your Twilio/WhatsApp setup is working."
-                with st.spinner("Sending test message..."):
-                    ok, status = send_message(r, test_msg)
-                (st.success if ok else st.error)(f"Test result: {status}")
-            if a3.button("Delete this route", width="stretch"):
-                removed = routes.pop(selected_idx)
-                config["routes"] = routes
-                save_config(config)
-                st.session_state["selected_route_index"] = 0
-                st.success(f"Deleted {removed.get('name','route')}")
-                st.rerun()
-            if a4.button("Duplicate route", width="stretch"):
-                clone = json.loads(json.dumps(r))
-                clone["name"] = f"{clone.get('name','Route')} copy"
-                routes.append(clone)
-                config["routes"] = routes
-                save_config(config)
-                st.success("Route duplicated. Edit the copy.")
-                st.rerun()
-
-
-with tab_edit:
-    st.markdown('<div class="section-title">Add or edit a route</div>', unsafe_allow_html=True)
-    st.markdown('<div class="section-sub">Add a new number, Twilio account, stocks, and schedule. Load an existing route from Routes to edit.</div>', unsafe_allow_html=True)
-
-    editing_idx = st.session_state.get("edit_route_index")
-    if editing_idx is not None and 0 <= editing_idx < len(routes):
-        st.info(f"Editing: {routes[editing_idx].get('name','Route')} (save will update this route)")
-    else:
-        st.caption("Creating a new route.")
-
-    master_options = {f"{m['name']} ({m['ticker']})": m for m in stock_master}
-    default_labels = st.session_state.get("form_stock_labels", [])
-    default_labels = [l for l in default_labels if l in master_options]
-
-    with st.form("route_form"):
-        c1, c2 = st.columns(2)
-        name = c1.text_input("Route name", value=st.session_state.get("form_name", ""), placeholder="My number / Friend name")
-        provider_options = ["twilio_whatsapp", "telegram"]
-        current_provider = st.session_state.get("form_provider","twilio_whatsapp")
-        if current_provider not in provider_options:
-            current_provider = "twilio_whatsapp"
-        provider = c2.selectbox("Provider", provider_options, index=provider_options.index(current_provider))
-        enabled = st.checkbox("Enabled", value=bool(st.session_state.get("form_enabled", True)))
-        times_raw = st.text_input("Send times (IST, comma separated)", value=st.session_state.get("form_times", "09:30, 12:00, 15:00"), placeholder="09:30, 12:00, 15:00")
-
-        st.markdown("**Stocks for this number**")
-        selected_labels = st.multiselect("Choose from stock master", options=list(master_options.keys()), default=default_labels)
-        extra_tickers = st.text_input("Extra tickers (optional)", value=st.session_state.get("form_extra_tickers", ""), placeholder="RELIANCE.NS, HDFCBANK.NS")
-
-        st.markdown("**Destination / account details**")
-        phone = st.text_input("Phone number (reference)", value=st.session_state.get("form_phone", ""), placeholder="919659654697")
-
-        tw_sid = tw_token = tw_from = tw_to = tg_token = tg_chat = ""
-        if provider == "twilio_whatsapp":
-            tw_sid = st.text_input("Twilio Account SID", value=st.session_state.get("form_tw_sid", ""))
-            tw_token = st.text_input("Twilio Auth Token", value=st.session_state.get("form_tw_token", ""), type="password")
-            tw_from = st.text_input("Twilio From (WhatsApp)", value=st.session_state.get("form_tw_from", "whatsapp:+14155238886"))
-            tw_to = st.text_input("Twilio To (WhatsApp)", value=st.session_state.get("form_tw_to", "whatsapp:+91XXXXXXXXXX"))
-        elif provider == "telegram":
-            tg_token = st.text_input("Telegram bot token", value=st.session_state.get("form_tg_token", ""), type="password")
-            tg_chat = st.text_input("Telegram chat ID", value=st.session_state.get("form_tg_chat", ""))
-
-        b1, b2 = st.columns(2)
-        save_btn = b1.form_submit_button("Save route", type="primary", width="stretch")
-        new_btn = b2.form_submit_button("Clear / new route", width="stretch")
-
-    if new_btn:
-        clear_form()
+@st.dialog("Route details")
+def _show_route_details_dialog(idx: int):
+    r = routes[idx]
+    enabled = bool(r.get("enabled", True))
+    badge = '<span class="pill-ok">Enabled</span>' if enabled else '<span class="pill-off">Disabled</span>'
+    st.markdown(f"### {r.get('name','Route')}")
+    st.markdown(f"**Status:** {badge}", unsafe_allow_html=True)
+    st.write(f"**Destination:** {route_destination(r)}")
+    st.write(f"**Times (IST):** {', '.join(r.get('schedule_times') or []) or 'Not set'}")
+    st.write("**Stocks:** " + ", ".join(r.get("watchlist_names") or r.get("watchlist") or []))
+    st.divider()
+    c1, c2 = st.columns(2)
+    if c1.button("Enable / Disable", width="stretch"):
+        routes[idx]["enabled"] = not bool(routes[idx].get("enabled", True))
+        config["routes"] = routes
+        with st.spinner("Saving..."):
+            save_config(config)
+        st.rerun()
+    if c2.button("Delete route", width="stretch"):
+        removed = routes.pop(idx)
+        config["routes"] = routes
+        with st.spinner("Deleting..."):
+            save_config(config)
+        st.toast(f"Deleted {removed.get('name','route')}", icon="✅")
         st.rerun()
 
-    if save_btn:
-        watchlist = [master_options[l]["ticker"] for l in selected_labels if l in master_options]
-        watchlist_names = [master_options[l]["name"] for l in selected_labels if l in master_options]
-        for t in normalize_tickers(extra_tickers):
-            if t not in watchlist:
-                watchlist.append(t)
-                watchlist_names.append(t)
+# show dialog if requested
+_dialog_idx = st.session_state.pop("dialog_route_idx", None)
+if _dialog_idx is not None and 0 <= _dialog_idx < len(routes):
+    _show_route_details_dialog(_dialog_idx)
 
-        errors = []
-        if not name.strip():
-            errors.append("Route name is required.")
-        if not watchlist:
-            errors.append("Select at least one stock.")
-        if provider == "twilio_whatsapp":
-            if not tw_to.strip() or "X" in tw_to.upper():
-                errors.append("Twilio To number is required (whatsapp:+91...).")
-            if not (tw_sid.strip() or os.environ.get("TWILIO_ACCOUNT_SID") or _secret("TWILIO_ACCOUNT_SID", "")):
-                errors.append("Twilio SID is required (or set TWILIO_ACCOUNT_SID secret).")
-            if not (tw_token.strip() or os.environ.get("TWILIO_AUTH_TOKEN") or _secret("TWILIO_AUTH_TOKEN", "")):
-                errors.append("Twilio Auth Token is required (or set TWILIO_AUTH_TOKEN secret).")
-        elif provider == "telegram":
-            if not tg_token.strip() or not tg_chat.strip():
-                errors.append("Telegram token and chat ID are required.")
+with tab_routes:
+    st.markdown('<div class="section-title">Routes</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-sub">Create, edit, view, test, and manage all alert routes in one place.</div>', unsafe_allow_html=True)
 
-        if errors:
-            for e in errors:
-                st.error(e)
-        else:
-            route = {
-                "name": name.strip(),
-                "enabled": bool(enabled),
-                "provider": provider,
-                "phone": phone.strip(),
-                "watchlist": watchlist,
-                "watchlist_names": watchlist_names,
-                "schedule_times": parse_times(times_raw),
-                "twilio": {"account_sid": tw_sid.strip(), "auth_token": tw_token.strip(), "from_number": tw_from.strip() or "whatsapp:+14155238886", "to_number": tw_to.strip()},
-                "telegram": {"bot_token": tg_token.strip(), "chat_id": tg_chat.strip()},
-            }
-            if editing_idx is not None and 0 <= editing_idx < len(routes):
-                routes[editing_idx] = route
-                msg = f"Updated route: {route['name']}"
+    # --- create / edit form ---
+    edit_idx = st.session_state.get("edit_route_index")
+    editing = edit_idx is not None and 0 <= edit_idx < len(routes)
+    form_title = f"Edit route: {routes[edit_idx].get('name','Route')}" if editing else "Create new route"
+    with st.expander(form_title, expanded=editing):
+        route = routes[edit_idx] if editing else {}
+        master_options = {f"{m['name']} ({m.get('ticker') or resolve_ticker(m['name'],'')})": m for m in stock_master}
+        names = route.get("watchlist_names") or []
+        tickers = route.get("watchlist") or []
+        default_labels = []
+        for n,t in zip(names + [""] * max(0, len(tickers)-len(names)), tickers):
+            label = f"{n} ({t or resolve_ticker(n,t)})"
+            if label in master_options:
+                default_labels.append(label)
+        tw = route.get("twilio") or {}
+        tg = route.get("telegram") or {}
+
+        with st.form("route_main_form"):
+            c1, c2 = st.columns(2)
+            name = c1.text_input("Route name", value=route.get("name", ""))
+            provider = c2.selectbox("Provider", ["twilio_whatsapp", "telegram"], index=0 if route.get("provider","twilio_whatsapp")=="twilio_whatsapp" else 1)
+            enabled = st.checkbox("Enabled", value=bool(route.get("enabled", True)))
+            times_raw = st.text_input("Send times (IST, comma separated)", value=", ".join(route.get("schedule_times") or ["09:30","12:00","15:00"]))
+            st.markdown("**Stocks**")
+            selected_labels = st.multiselect("Choose stocks", options=list(master_options.keys()), default=default_labels)
+            st.markdown("**Destination / account**")
+            phone = st.text_input("Phone number (reference)", value=route.get("phone", ""))
+            if provider == "twilio_whatsapp":
+                tw_sid = st.text_input("Twilio Account SID", value=tw.get("account_sid", ""))
+                tw_token = st.text_input("Twilio Auth Token", value=tw.get("auth_token", ""), type="password")
+                tw_from = st.text_input("Twilio From (WhatsApp)", value=tw.get("from_number", "whatsapp:+14155238886"))
+                tw_to = st.text_input("Twilio To (WhatsApp)", value=tw.get("to_number", "whatsapp:+91"))
+                tg_token, tg_chat = tg.get("bot_token",""), tg.get("chat_id","")
             else:
-                routes.append(route)
-                msg = f"Added route: {route['name']}"
-            config["routes"] = routes
-            with st.spinner("Saving route..."):
-                save_config(config)
-            st.session_state["selected_route_index"] = (editing_idx if editing_idx is not None else len(routes)-1)
-            st.toast("Route saved.", icon="✅")
-            clear_form()
-            st.rerun()
+                tg_token = st.text_input("Telegram bot token", value=tg.get("bot_token", ""), type="password")
+                tg_chat = st.text_input("Telegram chat ID", value=tg.get("chat_id", ""))
+                tw_sid, tw_token, tw_from, tw_to = tw.get("account_sid",""), tw.get("auth_token",""), tw.get("from_number","whatsapp:+14155238886"), tw.get("to_number","")
 
+            b1, b2 = st.columns(2)
+            save_btn = b1.form_submit_button("Save route", type="primary", width="stretch")
+            clear_btn = b2.form_submit_button("Clear form", width="stretch")
+
+        if clear_btn:
+            st.session_state["edit_route_index"] = None
+            st.rerun()
+        if save_btn:
+            watchlist = [master_options[l]["ticker"] or resolve_ticker(master_options[l]["name"],"") for l in selected_labels if l in master_options]
+            watchlist_names = [master_options[l]["name"] for l in selected_labels if l in master_options]
+            errors = []
+            if not name.strip(): errors.append("Route name is required.")
+            if not watchlist: errors.append("Select at least one stock.")
+            if provider == "twilio_whatsapp" and (not tw_to.strip() or "X" in tw_to.upper()):
+                errors.append("Twilio To number is required (whatsapp:+91...).")
+            if errors:
+                for e in errors: st.error(e)
+            else:
+                new_route = {
+                    "name": name.strip(), "enabled": bool(enabled), "provider": provider, "phone": phone.strip(),
+                    "watchlist": watchlist, "watchlist_names": watchlist_names, "schedule_times": parse_times(times_raw),
+                    "twilio": {"account_sid": tw_sid.strip(), "auth_token": tw_token.strip(), "from_number": tw_from.strip() or "whatsapp:+14155238886", "to_number": tw_to.strip()},
+                    "telegram": {"bot_token": tg_token.strip(), "chat_id": tg_chat.strip()},
+                }
+                with st.spinner("Saving route..."):
+                    if editing:
+                        routes[edit_idx] = new_route
+                    else:
+                        routes.append(new_route)
+                    config["routes"] = routes
+                    save_config(config)
+                st.session_state["edit_route_index"] = None
+                st.toast("Route saved.", icon="✅")
+                st.rerun()
+
+    st.markdown("### Configured routes")
+    search_route = st.text_input("Search route / number / stock", placeholder="Type name, number, or stock...", key="route_search")
+    if not routes:
+        st.info("No routes yet. Use Create new route above.")
+    else:
+        for i, r in enumerate(routes):
+            hay = " ".join([str(r.get('name','')), str(route_destination(r)), " ".join(r.get('watchlist_names') or []) , " ".join(r.get('watchlist') or [])]).lower()
+            if search_route.strip() and search_route.lower().strip() not in hay:
+                continue
+            with st.container(border=True):
+                c1, c2, c3, c4 = st.columns([2.4, 2.8, 1.0, 2.2])
+                enabled = bool(r.get("enabled", True))
+                badge = '<span class="pill-ok">Enabled</span>' if enabled else '<span class="pill-off">Disabled</span>'
+                c1.markdown(f"**{r.get('name','Route')}**")
+                c1.caption(route_destination(r))
+                c2.write(", ".join((r.get("watchlist_names") or r.get("watchlist") or [])[:6]) or "-")
+                c3.markdown(badge, unsafe_allow_html=True)
+                c3.caption(", ".join(r.get("schedule_times") or []))
+                b1,b2,b3 = c4.columns(3)
+                if b1.button("View", key=f"view_{i}", width="stretch"):
+                    st.session_state["dialog_route_idx"] = i
+                    st.rerun()
+                if b2.button("Edit", key=f"edit_{i}", width="stretch"):
+                    st.session_state["edit_route_index"] = i
+                    st.rerun()
+                if b3.button("Test", key=f"test_{i}", width="stretch"):
+                    test_msg = f"Test message from Stock Alert Dashboard\nRoute: {r.get('name')}\nDestination: {route_destination(r)}\nThis confirms your Twilio/WhatsApp setup is working."
+                    with st.spinner("Sending test message..."):
+                        ok, status = send_message(r, test_msg)
+                    (st.success if ok else st.error)(f"Test: {status}")
 
 with tab_stocks:
-    st.subheader("Stock master")
-    st.write("Add, edit, or remove stocks. **Ticker is optional** — you can search by company name and add the correct NSE stock.")
+    st.markdown('<div class="section-title">Stock master</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-sub">Search, add, edit, or remove stocks. Ticker is optional (auto-detected for common symbols).</div>', unsafe_allow_html=True)
 
     with st.container(border=True):
         st.markdown("#### Find and add stock")
@@ -611,111 +528,32 @@ with tab_stocks:
                     st.rerun()
 
     st.markdown("**Stock master table**")
-    st.caption("You can edit names, leave ticker blank (auto), or add rows manually. Remove a row to delete a stock (it also removes from routes).")
-    stock_filter = st.text_input("Search stock master", placeholder="Filter by stock name or ticker...")
-    master_df = pd.DataFrame(stock_master)
-    if master_df.empty:
-        master_df = pd.DataFrame(columns=["name", "ticker"])
-    else:
-        master_df = master_df[["name", "ticker"]].copy()
-    if stock_filter.strip():
-        m = master_df["name"].astype(str).str.lower().str.contains(stock_filter.lower().strip()) | master_df["ticker"].astype(str).str.lower().str.contains(stock_filter.lower().strip())
-        st.dataframe(master_df[m], width="stretch", hide_index=True)
-        st.caption("Filtered view shown above. Full editable table below.")
+    st.caption("Edit or delete from the Actions column. Ticker is optional.")
+    stock_filter = st.text_input("Search stock master", placeholder="Filter by stock name or ticker...", key="stock_filter")
 
-    edited = st.data_editor(
-        master_df,
-        width="stretch",
-        num_rows="dynamic",
-        hide_index=True,
-        column_config={
-            "name": st.column_config.TextColumn("Stock name", help="Company name", required=True),
-            "ticker": st.column_config.TextColumn("Ticker (optional)", help="Optional. Leave blank for auto-detect. Example: ITC.NS, TCS.NS"),
-        },
-        key="stock_master_editor",
-    )
-
-    def _save_master_from_editor(push_github=False):
-        new_master = []
-        seen = set()
-        for _, row in edited.iterrows():
-            name = str(row.get("name", "")).strip()
-            ticker = str(row.get("ticker", "")).strip().upper()
-            if not name and not ticker:
+    filtered = []
+    for idx, m in enumerate(stock_master):
+        name = str(m.get("name",""))
+        ticker = str(m.get("ticker",""))
+        if stock_filter.strip():
+            q = stock_filter.lower().strip()
+            if q not in name.lower() and q not in ticker.lower():
                 continue
-            if not name:
-                name = ticker
-            resolved = resolve_ticker(name, ticker)
-            key = resolved.upper()
-            if key in seen:
-                continue
-            seen.add(key)
-            new_master.append({"name": name, "ticker": ticker})
+        filtered.append((idx, m))
 
-        old_keys = {resolve_ticker(m.get('name',''), m.get('ticker','')).upper() for m in stock_master}
-        new_keys = {resolve_ticker(m.get('name',''), m.get('ticker','')).upper() for m in new_master}
-        removed_keys = old_keys - new_keys
-        for r in routes:
-            wl = r.get("watchlist") or []
-            names = r.get("watchlist_names") or []
-            new_wl, new_names = [], []
-            for i, t in enumerate(wl):
-                disp = names[i] if i < len(names) else t
-                resolved_t = resolve_ticker(disp, t)
-                if resolved_t.upper() in removed_keys:
-                    continue
-                new_wl.append(t)
-                new_names.append(disp)
-            r["watchlist"] = new_wl
-            r["watchlist_names"] = new_names
+    h1,h2,h3,h4 = st.columns([2.2,1.6,0.8,0.8])
+    h1.markdown("**Stock name**")
+    h2.markdown("**Ticker**")
+    h3.markdown("**Edit**")
+    h4.markdown("**Delete**")
 
-        config["stock_master"] = new_master
-        config["routes"] = routes
-        save_config(config)
-        if push_github:
-            ok, msg = github_save_config(config)
-            return ok, ("Stock master saved. " + msg), removed_keys
-        return True, "Stock master saved.", removed_keys
-
-    if st.button("Save stock master", type="primary", width="content"):
-        with st.spinner("Saving stock master..."):
-            ok, msg, removed_keys = _save_master_from_editor(False)
-        st.toast("Stock master saved.", icon="✅")
-        st.success(msg + (f" Removed from routes: {', '.join(sorted(removed_keys))}" if removed_keys else ""))
-        st.rerun()
-
-    st.markdown("**Quick edit / delete**")
-    if stock_master:
-        labels = [f"{m.get('name','')} ({resolve_ticker(m.get('name',''), m.get('ticker',''))})" for m in stock_master]
-        sel = st.selectbox("Select stock", labels, key="stock_action_select")
-        idx = labels.index(sel)
-        e1, e2, e3 = st.columns([2,2,1])
-        new_name = e1.text_input("Edit stock name", value=stock_master[idx].get("name",""), key="edit_stock_name")
-        new_ticker = e2.text_input("Edit ticker (optional)", value=stock_master[idx].get("ticker",""), key="edit_stock_ticker")
-        if e3.button("Save edit", width="stretch"):
-            old = stock_master[idx]
-            old_key = resolve_ticker(old.get('name',''), old.get('ticker','')).upper()
-            stock_master[idx] = {"name": new_name.strip(), "ticker": new_ticker.strip().upper()}
-            new_key = resolve_ticker(new_name, new_ticker).upper()
-            # update routes if key changed
-            if old_key != new_key:
-                for r in routes:
-                    wl = r.get("watchlist") or []
-                    names = r.get("watchlist_names") or []
-                    for i, t in enumerate(wl):
-                        disp = names[i] if i < len(names) else t
-                        if resolve_ticker(disp, t).upper() == old_key:
-                            wl[i] = new_ticker.strip().upper() or new_key
-                            if i < len(names):
-                                names[i] = new_name.strip() or disp
-                    r["watchlist"] = wl
-                    r["watchlist_names"] = names
-            config["stock_master"] = stock_master
-            config["routes"] = routes
-            save_config(config)
-            st.success("Stock updated.")
-            st.rerun()
-        if st.button("Delete selected stock", type="secondary"):
+    for idx, m in filtered:
+        c1,c2,c3,c4 = st.columns([2.2,1.6,0.8,0.8])
+        c1.write(m.get("name",""))
+        c2.write(m.get("ticker","") or resolve_ticker(m.get("name",""), ""))
+        if c3.button("Edit", key=f"edit_stock_{idx}", width="stretch"):
+            st.session_state["editing_stock_idx"] = idx
+        if c4.button("Delete", key=f"del_stock_{idx}", width="stretch"):
             removed = stock_master.pop(idx)
             rem_key = resolve_ticker(removed.get('name',''), removed.get('ticker','')).upper()
             for r in routes:
@@ -732,8 +570,47 @@ with tab_stocks:
                 r["watchlist_names"] = new_names
             config["stock_master"] = stock_master
             config["routes"] = routes
-            save_config(config)
-            st.success(f"Deleted {removed.get('name','stock')} and removed it from routes.")
+            with st.spinner("Deleting stock..."):
+                save_config(config)
+            st.toast("Stock deleted.", icon="✅")
+            st.rerun()
+
+    edit_idx = st.session_state.get("editing_stock_idx")
+    if edit_idx is not None and 0 <= edit_idx < len(stock_master):
+        st.markdown("**Edit stock**")
+        with st.form("edit_stock_form"):
+            e1,e2 = st.columns(2)
+            new_name = e1.text_input("Stock name", value=stock_master[edit_idx].get("name",""))
+            new_ticker = e2.text_input("Ticker (optional)", value=stock_master[edit_idx].get("ticker",""))
+            s1,s2 = st.columns(2)
+            save_edit = s1.form_submit_button("Save changes", type="primary", width="stretch")
+            cancel = s2.form_submit_button("Cancel", width="stretch")
+        if cancel:
+            st.session_state["editing_stock_idx"] = None
+            st.rerun()
+        if save_edit:
+            old = stock_master[edit_idx]
+            old_key = resolve_ticker(old.get('name',''), old.get('ticker','')).upper()
+            stock_master[edit_idx] = {"name": new_name.strip(), "ticker": new_ticker.strip().upper()}
+            new_key = resolve_ticker(new_name, new_ticker).upper()
+            if old_key != new_key:
+                for r in routes:
+                    wl = r.get("watchlist") or []
+                    names = r.get("watchlist_names") or []
+                    for i, t in enumerate(wl):
+                        disp = names[i] if i < len(names) else t
+                        if resolve_ticker(disp, t).upper() == old_key:
+                            wl[i] = new_ticker.strip().upper() or new_key
+                            if i < len(names):
+                                names[i] = new_name.strip() or disp
+                    r["watchlist"] = wl
+                    r["watchlist_names"] = names
+            config["stock_master"] = stock_master
+            config["routes"] = routes
+            with st.spinner("Saving stock..."):
+                save_config(config)
+            st.session_state["editing_stock_idx"] = None
+            st.toast("Stock updated.", icon="✅")
             st.rerun()
 
 with tab_test:

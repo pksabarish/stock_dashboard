@@ -4,4 +4,5 @@ __pycache__/
 config.local.json
 sent_log.json
 .tmp_test_config.json
+.streamlit/secrets.toml
 
