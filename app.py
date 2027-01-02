@@ -5,7 +5,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from stock_alert import DEFAULT_CONFIG, load_config, resolve_ticker, run_alerts, send_message
+from stock_alert import DEFAULT_CONFIG, load_config, resolve_ticker, run_alerts, send_message, verify_twilio_account
 from sheet_store import is_sheet_configured, load_config_from_sheet, save_config_to_sheet
 
 APP_DIR = Path(__file__).resolve().parent
@@ -386,6 +386,13 @@ def _show_route_details_dialog(idx: int):
             save_config(config)
         st.toast(f"Deleted {removed.get('name','route')}", icon="✅")
         st.rerun()
+    if (r.get("provider") or "").strip().lower() == "twilio_whatsapp":
+        tw = r.get("twilio") or {}
+        if st.button("Verify Twilio login", width="stretch"):
+            with st.spinner("Checking Twilio credentials..."):
+                ok, msg = verify_twilio_account(tw.get("account_sid", ""), tw.get("auth_token", ""))
+            (st.success if ok else st.error)(msg)
+        st.caption("Checks Account SID + Auth Token only. No message is sent.")
 
 # show dialog if requested
 _dialog_idx = st.session_state.pop("dialog_route_idx", None)
@@ -671,14 +678,7 @@ with tab_test:
                 st.toast("Settings saved.", icon="✅")
                 st.success("Settings saved.")
 
-        with st.container(border=True):
-            st.markdown("**GitHub Actions (when laptop is off)**")
-            st.code(
-                "Repo -> Actions -> Stock WhatsApp Alert -> Run workflow\n"
-                "dry_run=true for preview, false for real send\n"
-                "at_time=09:30 (optional) to send only that slot",
-                language="text",
-            )
+
 
     with right:
         st.markdown("**Dry run / send now**")
@@ -694,7 +694,7 @@ with tab_test:
             tmp_path = APP_DIR / ".tmp_test_config.json"
             tmp_path.write_text(json.dumps(test_config, ensure_ascii=False, indent=2), encoding="utf-8")
             with st.spinner("Fetching prices and building messages..."):
-                result = run_alerts(tmp_path, dry_run=(run_mode.startswith("Dry run")), force=True)
+                result = run_alerts(tmp_path, dry_run=(run_mode.startswith("Dry run")), force=True, prefer_sheet=False)
             try:
                 tmp_path.unlink(missing_ok=True)
             except Exception:

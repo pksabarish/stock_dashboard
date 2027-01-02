@@ -280,13 +280,50 @@ def _http_get(url: str, timeout: int = 30) -> tuple[bool, str]:
         return False, f"Request error: {e} {body[:300]}".strip()
 
 
+TWILIO_401_HINT = (
+    "Twilio authentication failed (401 / error 20003): the Auth Token does not match the Account SID. "
+    "Copy the current token from Twilio Console -> Account -> API keys & tokens -> Auth tokens "
+    "(use 'View' / 'Create new' if you rotated it), paste it in Routes -> Edit -> Twilio Auth Token -> Save route, then retry."
+)
+
+
+def verify_twilio_account(account_sid: str, auth_token: str, timeout: int = 15) -> tuple[bool, str]:
+    """Check that Account SID + Auth Token are a valid pair (no message is sent)."""
+    sid = str(account_sid or "").strip()
+    tok = str(auth_token or "").strip()
+    if not sid or not tok:
+        return False, "Twilio Account SID / Auth Token is empty."
+    url = f"https://api.twilio.com/2010-04-01/Accounts/{sid}.json"
+    basic = base64.b64encode(f"{sid}:{tok}".encode("utf-8")).decode("ascii")
+    req = urllib.request.Request(url, headers={"Authorization": f"Basic {basic}"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            name = data.get("friendly_name", "")
+            status = data.get("status", "")
+            return True, f"Twilio credentials OK (account: {name or sid}, status: {status})."
+    except Exception as e:
+        body = ""
+        if hasattr(e, "read"):
+            try:
+                body = e.read().decode("utf-8", errors="replace").strip()
+            except Exception:
+                body = ""
+        if "401" in str(e) or "20003" in body:
+            return False, TWILIO_401_HINT
+        return False, f"Twilio check failed: {e} {body[:200]}".strip()
+
+
 def send_twilio_whatsapp(message: str, account_sid: str, auth_token: str, from_number: str, to_number: str, timeout: int = 30) -> tuple[bool, str]:
     # from_number/to_number should look like: whatsapp:+14155238886 / whatsapp:+919876543210
     url = f"https://api.twilio.com/2010-04-01/Accounts/{account_sid}/Messages.json"
     token = base64.b64encode(f"{account_sid}:{auth_token}".encode("utf-8")).decode("ascii")
     headers = {"Authorization": f"Basic {token}", "Content-Type": "application/x-www-form-urlencoded"}
     data = {"From": from_number, "To": to_number, "Body": message}
-    return _http_post_form(url, data, headers=headers, timeout=timeout)
+    ok, status = _http_post_form(url, data, headers=headers, timeout=timeout)
+    if not ok and ("401" in status or "20003" in status):
+        status = status + " | " + TWILIO_401_HINT
+    return ok, status
 
 
 def send_telegram(message: str, bot_token: str, chat_id: str, timeout: int = 30) -> tuple[bool, str]:
@@ -335,19 +372,21 @@ def is_holiday(now: dt.datetime, holidays: list[str]) -> bool:
     return today in {str(h).strip() for h in (holidays or [])}
 
 
-def load_config(path: Path) -> dict:
-    # Prefer Google Sheet when configured (works on GitHub Actions / hosted)
-    try:
-        from sheet_store import is_sheet_configured, load_config_from_sheet
-        if is_sheet_configured():
-            data = load_config_from_sheet()
-            if isinstance(data, dict):
-                data.setdefault("shared", {})
-                data.setdefault("routes", [])
-                data.setdefault("stock_master", [])
-                return data
-    except Exception:
-        pass
+def load_config(path: Path, prefer_sheet: bool = True) -> dict:
+    # Prefer Google Sheet when configured (works on GitHub Actions / hosted).
+    # prefer_sheet=False forces reading the given JSON file (used by dashboard "Send now").
+    if prefer_sheet:
+        try:
+            from sheet_store import is_sheet_configured, load_config_from_sheet
+            if is_sheet_configured():
+                data = load_config_from_sheet()
+                if isinstance(data, dict):
+                    data.setdefault("shared", {})
+                    data.setdefault("routes", [])
+                    data.setdefault("stock_master", [])
+                    return data
+        except Exception:
+            pass
 
     with open(path, "r", encoding="utf-8") as f:
         data = json.load(f)
@@ -424,8 +463,8 @@ def append_log(config_path: Path, entry: dict) -> None:
     log_path.write_text(json.dumps(logs, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def run_alerts(config_path: Path, dry_run: bool = False, force: bool = False, at_time: str | None = None) -> dict:
-    config = load_config(config_path)
+def run_alerts(config_path: Path, dry_run: bool = False, force: bool = False, at_time: str | None = None, prefer_sheet: bool = True) -> dict:
+    config = load_config(config_path, prefer_sheet=prefer_sheet)
     shared = config.get("shared", {}) or {}
     routes = config.get("routes", []) or []
     now = _now_ist()
