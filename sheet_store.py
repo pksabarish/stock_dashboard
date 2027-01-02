@@ -93,13 +93,14 @@ def load_config_from_sheet() -> dict:
         "market_label": "Indian Share Market",
         "holidays": [],
         "notify_only_big_move_pct": 0.0,
+        "use_auto_nse_holidays": True,
     }
     for row in settings_ws.get_all_records():
         key = str(row.get("key", "")).strip()
         val = row.get("value", "")
         if not key:
             continue
-        if key in ("weekdays_only",):
+        if key in ("weekdays_only", "use_auto_nse_holidays"):
             shared[key] = _bool(val)
         elif key in ("drop_threshold_pct", "rise_threshold_pct", "notify_only_big_move_pct"):
             try:
@@ -167,7 +168,7 @@ def save_config_to_sheet(config: dict) -> tuple[bool, str]:
 
     shared = config.get("shared", {}) or {}
     settings_rows = []
-    for key in ["weekdays_only","drop_threshold_pct","rise_threshold_pct","schedule_times","market_label","holidays","notify_only_big_move_pct"]:
+    for key in ["weekdays_only","drop_threshold_pct","rise_threshold_pct","schedule_times","market_label","holidays","notify_only_big_move_pct","use_auto_nse_holidays"]:
         val = shared.get(key, "")
         if isinstance(val, (list, dict)):
             val = json.dumps(val, ensure_ascii=False)

@@ -88,6 +88,42 @@ COMMON_TICKERS = {
 }
 
 
+# Official NSE trading holidays (Capital Market segment circulars).
+# 2026: NSE/CMTR/71775 dated 12-Dec-2025 | 2027: NSE/CMTR/78111 dated 22-Dec-2026
+# Only weekday closures matter for alerts; weekend holidays are omitted intentionally.
+NSE_HOLIDAYS: dict[str, str] = {
+    # 2026
+    "2026-01-26": "Republic Day",
+    "2026-03-03": "Holi",
+    "2026-03-26": "Shri Ram Navami",
+    "2026-03-31": "Shri Mahavir Jayanti",
+    "2026-04-03": "Good Friday",
+    "2026-04-14": "Dr. Baba Saheb Ambedkar Jayanti",
+    "2026-05-01": "Maharashtra Day",
+    "2026-05-28": "Bakri Id",
+    "2026-06-26": "Muharram",
+    "2026-09-14": "Ganesh Chaturthi",
+    "2026-10-02": "Mahatma Gandhi Jayanti",
+    "2026-10-20": "Dussehra",
+    "2026-11-10": "Diwali-Balipratipada",
+    "2026-11-24": "Prakash Gurpurb Sri Guru Nanak Dev",
+    "2026-12-25": "Christmas",
+    # 2027
+    "2027-01-26": "Republic Day",
+    "2027-03-10": "Id-Ul-Fitr (Ramadan Eid)",
+    "2027-03-22": "Holi",
+    "2027-03-26": "Good Friday",
+    "2027-04-14": "Dr. Baba Saheb Ambedkar Jayanti",
+    "2027-04-15": "Shri Ram Navami",
+    "2027-04-19": "Shri Mahavir Jayanti",
+    "2027-05-17": "Bakri Id",
+    "2027-06-16": "Muharram",
+    "2027-10-29": "Diwali Laxmi Pujan",
+}
+
+INDEX_SYMBOLS = (("nifty", "^NSEI", "Nifty 50"), ("banknifty", "^NSEBANK", "Bank Nifty"))
+
+
 def resolve_ticker(name: str, ticker: str = "") -> str:
     t = str(ticker or "").strip().upper()
     if t:
@@ -213,7 +249,27 @@ def _now_ist() -> dt.datetime:
         return dt.datetime.utcnow() + dt.timedelta(hours=5, minutes=30)
 
 
-def build_message(quotes: list[Quote], route: dict, shared: dict, now: Optional[dt.datetime] = None) -> str:
+def _ticker_label(q: Quote) -> str:
+    """Short label for alert messages: ticker without exchange suffix (e.g. INFY.NS -> INFY)."""
+    t = str(q.ticker or "").strip()
+    up = t.upper()
+    for suffix in (".NS", ".BO"):
+        if up.endswith(suffix):
+            t = t[: -len(suffix)]
+            break
+    return t or str(q.name or "").strip()
+
+
+def _fmt_index_line(label: str, q: Quote) -> str:
+    if q is None or q.price is None:
+        return ""
+    if q.change is not None and q.change_pct is not None:
+        sign = "+" if q.change >= 0 else ""
+        return f"{label}: {q.price:,.2f} ({sign}{q.change:,.2f}, {sign}{q.change_pct:.2f}%)"
+    return f"{label}: {q.price:,.2f}"
+
+
+def build_message(quotes: list[Quote], route: dict, shared: dict, now: Optional[dt.datetime] = None, indices: dict | None = None) -> str:
     now = now or _now_ist()
     date_str = now.strftime("%a, %d %b %Y")
     time_str = now.strftime("%I:%M %p")
@@ -222,26 +278,33 @@ def build_message(quotes: list[Quote], route: dict, shared: dict, now: Optional[
     big_move_pct = float(route.get("notify_only_big_move_pct", shared.get("notify_only_big_move_pct", 0.0)) or 0.0)
 
     lines = [f"{date_str} | {time_str}", ""]
-    dips = []
-    ups = []
     for i, q in enumerate(quotes, start=1):
         tag = _movement_tag(q, drop_th, rise_th, big_move_pct=big_move_pct)
-        lines.append(f"{i}. {q.name} - {_fmt_price(q.price, q.currency)} - {_fmt_change(q)}{tag}")
-        if q.change_pct is not None:
-            if q.change_pct <= drop_th:
-                dips.append(q)
-            elif q.change_pct >= rise_th:
-                ups.append(q)
+        lines.append(f"{i}. {_ticker_label(q)} - {_fmt_price(q.price, q.currency)} - {_fmt_change(q)}{tag}")
 
-    # Summary: top 3 down stocks
-    down_sorted = sorted([q for q in quotes if (q.change_pct is not None and q.change_pct < 0)], key=lambda x: x.change_pct)
+    # ---------- Summary block ----------
+    valid = [q for q in quotes if q.change_pct is not None]
+    up_count = sum(1 for q in valid if q.change_pct > 0)
+    down_count = sum(1 for q in valid if q.change_pct < 0)
+    flat_count = len(valid) - up_count - down_count
+    summary = f"Summary: {up_count} up \u00b7 {down_count} down"
+    if flat_count:
+        summary += f" \u00b7 {flat_count} flat"
     lines.append("")
-    lines.append("Summary (Top 3 Down):")
+    lines.append(summary)
+
+    if indices:
+        for key, _ticker, label in INDEX_SYMBOLS:
+            line = _fmt_index_line(label, indices.get(key))
+            if line:
+                lines.append(line)
+
+    up_sorted = sorted([q for q in valid if q.change_pct > 0], key=lambda x: x.change_pct, reverse=True)
+    down_sorted = sorted([q for q in valid if q.change_pct < 0], key=lambda x: x.change_pct)
+    if up_sorted:
+        lines.append("Top 3 Up: " + ", ".join(f"{_ticker_label(q)} ({q.change_pct:+.2f}%)" for q in up_sorted[:3]))
     if down_sorted:
-        for q in down_sorted[:3]:
-            lines.append(f"- {q.name} ({q.change_pct:+.2f}%)")
-    else:
-        lines.append("- No down stocks")
+        lines.append("Top 3 Down: " + ", ".join(f"{_ticker_label(q)} ({q.change_pct:+.2f}%)" for q in down_sorted[:3]))
     return "\n".join(lines)
 
 
@@ -367,9 +430,124 @@ def is_market_day(now: dt.datetime) -> bool:
     return now.weekday() < 5
 
 
-def is_holiday(now: dt.datetime, holidays: list[str]) -> bool:
+def get_holiday_dates(manual_holidays=None, use_auto: bool = True) -> dict[str, str]:
+    """Return {YYYY-MM-DD: name} combining auto NSE holidays and manual holidays."""
+    hols: dict[str, str] = {}
+    if use_auto:
+        hols.update(NSE_HOLIDAYS)
+    for h in (manual_holidays or []):
+        d = str(h).strip()
+        if d:
+            hols.setdefault(d, "Manual holiday")
+    return hols
+
+
+def is_holiday(now: dt.datetime, holidays: list[str], use_auto: bool = True) -> bool:
     today = now.strftime("%Y-%m-%d")
-    return today in {str(h).strip() for h in (holidays or [])}
+    return today in get_holiday_dates(holidays, use_auto=use_auto)
+
+
+def upcoming_holidays(now: dt.datetime | None = None, manual_holidays=None, use_auto: bool = True, limit: int = 5) -> list[tuple[str, str]]:
+    now = now or _now_ist()
+    today = now.strftime("%Y-%m-%d")
+    hols = get_holiday_dates(manual_holidays, use_auto=use_auto)
+    out: list[tuple[str, str]] = []
+    for d in sorted(hols):
+        if d < today:
+            continue
+        try:
+            dow = dt.date.fromisoformat(d).weekday()
+        except Exception:
+            continue
+        if dow >= 5:
+            continue  # weekend closures are already skipped by weekdays_only
+        out.append((d, hols[d]))
+        if len(out) >= limit:
+            break
+    return out
+
+
+def market_status(now: dt.datetime | None = None, manual_holidays=None, use_auto: bool = True) -> dict:
+    """NSE equity market status in IST (regular session 09:15-15:30 on trading days)."""
+    now = now or _now_ist()
+    today = now.strftime("%Y-%m-%d")
+    hols = get_holiday_dates(manual_holidays, use_auto=use_auto)
+    t = now.time()
+    if today in hols:
+        state, label, detail = "closed", "Holiday", hols[today]
+    elif now.weekday() >= 5:
+        state, label, detail = "closed", "Closed", "Weekend"
+    elif t < dt.time(9, 0):
+        state, label, detail = "closed", "Closed", "Pre-open starts 09:00 IST"
+    elif t < dt.time(9, 15):
+        state, label, detail = "preopen", "Pre-open", "Opens 09:15 IST"
+    elif t <= dt.time(15, 30):
+        state, label, detail = "open", "Market Open", "Closes 15:30 IST"
+    else:
+        state, label, detail = "closed", "Closed", "Opens next trading day 09:15 IST"
+    return {"state": state, "label": label, "detail": detail, "now": now, "date": today}
+
+
+def next_alert_time(shared: dict, routes: list[dict], now: dt.datetime | None = None, manual_holidays=None, use_auto: bool = True) -> dt.datetime | None:
+    """Next scheduled alert datetime (IST) among enabled routes, skipping weekends/holidays."""
+    now = now or _now_ist()
+    shared = shared or {}
+    times: set[str] = set()
+    for r in (routes or []):
+        if not r.get("enabled", True):
+            continue
+        for t in _route_times(r, shared):
+            times.add(t)
+    parsed: list[dt.time] = []
+    for t in times:
+        parts = str(t).split(":")
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            hh, mm = int(parts[0]), int(parts[1])
+            if 0 <= hh < 24 and 0 <= mm < 60:
+                parsed.append(dt.time(hh, mm))
+    if not parsed:
+        return None
+    hols = get_holiday_dates(manual_holidays, use_auto=use_auto)
+    for off in range(0, 370):
+        d = (now + dt.timedelta(days=off)).date()
+        if d.weekday() >= 5 or d.isoformat() in hols:
+            continue
+        for tm in sorted(set(parsed)):
+            cand = dt.datetime.combine(d, tm, tzinfo=now.tzinfo)
+            if cand > now:
+                return cand
+    return None
+
+
+def fetch_github_last_run(repo: str, token: str = "", workflow: str = "stock-alert.yml", timeout: int = 15) -> dict:
+    """Latest GitHub Actions workflow run status (no auth needed for public repos)."""
+    repo = str(repo or "").strip().strip("/")
+    if not repo:
+        return {"ok": False, "message": "GITHUB_REPO is not set."}
+    url = f"https://api.github.com/repos/{repo}/actions/workflows/{workflow}/runs?per_page=1"
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "stock-alert-dashboard"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        runs = data.get("workflow_runs") or []
+        if not runs:
+            return {"ok": True, "found": False, "message": "No workflow runs yet."}
+        r = runs[0]
+        return {
+            "ok": True,
+            "found": True,
+            "conclusion": r.get("conclusion") or "",
+            "status": r.get("status") or "",
+            "event": r.get("event") or "",
+            "created_at": r.get("created_at") or "",
+            "html_url": r.get("html_url") or "",
+            "run_number": r.get("run_number"),
+        }
+    except Exception as e:
+        return {"ok": False, "message": f"GitHub API unavailable ({type(e).__name__})."}
 
 
 def load_config(path: Path, prefer_sheet: bool = True) -> dict:
@@ -475,9 +653,12 @@ def run_alerts(config_path: Path, dry_run: bool = False, force: bool = False, at
         result["skipped"] = True
         result["message"] = f"{now.strftime('%Y-%m-%d')} is not a weekday. Use --force to override."
         return result
-    if is_holiday(now, shared.get("holidays") or []) and not force and not dry_run:
+    manual_holidays = shared.get("holidays") or []
+    use_auto_holidays = bool(shared.get("use_auto_nse_holidays", True))
+    if is_holiday(now, manual_holidays, use_auto=use_auto_holidays) and not force and not dry_run:
+        hname = get_holiday_dates(manual_holidays, use_auto=use_auto_holidays).get(now.strftime("%Y-%m-%d"), "Market holiday")
         result["skipped"] = True
-        result["message"] = f"{now.strftime('%Y-%m-%d')} is configured as a market holiday. Use --force to override."
+        result["message"] = f"{now.strftime('%Y-%m-%d')} is a market holiday ({hname}). Use --force to override."
         return result
 
     enabled_routes = [r for r in routes if r.get("enabled", True)]
@@ -515,6 +696,13 @@ def run_alerts(config_path: Path, dry_run: bool = False, force: bool = False, at
     master = {str(m.get("ticker")): str(m.get("name")) for m in (config.get("stock_master") or []) if m.get("ticker")}
     # also allow per-route names
     cache: dict[str, Quote] = {}
+    # index quotes (Nifty 50 / Bank Nifty) for the summary block - fetched once per run
+    index_quotes: dict[str, Quote] = {}
+    for key, sym, label in INDEX_SYMBOLS:
+        try:
+            index_quotes[key] = fetch_quote(sym, display_name=label)
+        except Exception as e:
+            print(f"[warn] failed to fetch {label} ({sym}): {e}", file=sys.stderr)
     any_fail = False
     for route in enabled_routes:
         name = route.get("name") or "route"
@@ -540,14 +728,50 @@ def run_alerts(config_path: Path, dry_run: bool = False, force: bool = False, at
                     cache[resolved] = Quote(q.ticker, display or ticker, q.price, q.prev_close, q.currency)
             quotes.append(cache[resolved])
 
-        message = build_message(quotes, route, shared, now=now)
+        phone_dest = route.get("phone", "") or (route.get("twilio", {}) or {}).get("to_number", "") or (route.get("telegram", {}) or {}).get("chat_id", "")
+
+        # Real big-move filter: when notify_only_big_move_pct > 0, skip the route
+        # entirely if no stock in its watchlist moved at least that %.
+        big_move_pct = float(route.get("notify_only_big_move_pct", shared.get("notify_only_big_move_pct", 0.0)) or 0.0)
+        if big_move_pct > 0:
+            movers = [q for q in quotes if q.change_pct is not None and abs(q.change_pct) >= big_move_pct]
+            if not movers:
+                status_msg = f"skipped: no stock moved >= {big_move_pct:.2f}%"
+                route_result = {
+                    "name": name,
+                    "provider": route.get("provider", ""),
+                    "phone": phone_dest,
+                    "watchlist": watchlist,
+                    "message": f"Skipped: no stock moved >= {big_move_pct:.2f}% (not sent).",
+                    "sent": False,
+                    "skipped": True,
+                    "status": status_msg,
+                }
+                result["routes"].append(route_result)
+                try:
+                    append_log(config_path, {
+                        "time": now.isoformat(),
+                        "route": name,
+                        "destination": phone_dest,
+                        "provider": route.get("provider", ""),
+                        "dry_run": dry_run,
+                        "ok": True,
+                        "skipped": True,
+                        "status": status_msg,
+                    })
+                except Exception:
+                    pass
+                continue
+
+        message = build_message(quotes, route, shared, now=now, indices=index_quotes)
         route_result = {
             "name": name,
             "provider": route.get("provider", ""),
-            "phone": route.get("phone", "") or (route.get("twilio", {}) or {}).get("to_number", "") or (route.get("telegram", {}) or {}).get("chat_id", ""),
+            "phone": phone_dest,
             "watchlist": watchlist,
             "message": message,
             "sent": False,
+            "skipped": False,
             "status": "",
         }
 
@@ -579,13 +803,35 @@ def run_alerts(config_path: Path, dry_run: bool = False, force: bool = False, at
     return result
 
 
+def notify_failure(config_path: Path, detail: str, prefer_sheet: bool = True) -> int:
+    """Send a short failure notice to all enabled routes (used by GitHub Actions on failure)."""
+    config = load_config(config_path, prefer_sheet=prefer_sheet)
+    routes = [r for r in (config.get("routes") or []) if r.get("enabled", True)]
+    msg = f"Stock alert workflow FAILED\n{detail}".strip()
+    sent = 0
+    for r in routes:
+        try:
+            ok, _status = send_message(r, msg)
+            if ok:
+                sent += 1
+        except Exception:
+            pass
+    return sent
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description="Send stock alerts from config.json")
     p.add_argument("--config", default=str(DEFAULT_CONFIG), help="Path to config.json")
     p.add_argument("--dry-run", action="store_true", help="Preview messages without sending")
-    p.add_argument("--force", action="store_true", help="Run even on weekends")
+    p.add_argument("--force", action="store_true", help="Run even on weekends or market holidays")
     p.add_argument("--at-time", default=None, help="Only send routes scheduled at this HH:MM (e.g. 09:30).")
+    p.add_argument("--notify-failure", default=None, metavar="DETAIL", help="Send a failure notice to enabled routes and exit.")
     args = p.parse_args()
+
+    if args.notify_failure is not None:
+        sent = notify_failure(Path(args.config), args.notify_failure)
+        print(f"[notify-failure] sent to {sent} route(s)")
+        return 0
 
     res = run_alerts(Path(args.config), dry_run=args.dry_run, force=args.force, at_time=args.at_time)
 

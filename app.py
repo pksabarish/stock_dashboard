@@ -1,15 +1,32 @@
+import base64
+import datetime as dt
+import hashlib
+import hmac
 import json
 import os
+import time
 from pathlib import Path
 
 import pandas as pd
 import streamlit as st
 
-from stock_alert import DEFAULT_CONFIG, load_config, resolve_ticker, run_alerts, send_message, verify_twilio_account
+from stock_alert import (
+    DEFAULT_CONFIG,
+    load_config,
+    resolve_ticker,
+    run_alerts,
+    send_message,
+    verify_twilio_account,
+    market_status,
+    next_alert_time,
+    upcoming_holidays,
+    fetch_github_last_run,
+)
 from sheet_store import is_sheet_configured, load_config_from_sheet, save_config_to_sheet
 
 APP_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = APP_DIR / "config.json"
+LOCAL_BACKUP_PATH = APP_DIR / "config.local.json"
 
 
 st.set_page_config(page_title="Stock Alert Dashboard", page_icon=":material/monitoring:", layout="wide")
@@ -18,97 +35,356 @@ st.markdown(
     """
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap');
-html, body, [class*="css"]  { font-family: 'Manrope', sans-serif; }
+:root {
+  --ink: #0f2f2c;
+  --muted: #5c7471;
+  --brand: #0f766e;
+  --brand-2: #16a394;
+  --brand-soft: #e6f5f2;
+  --accent: #f59e0b;
+  --line: #d8e9e5;
+  --surface: #ffffff;
+  --radius: 18px;
+  --shadow-sm: 0 6px 18px rgba(18, 60, 58, 0.05);
+  --shadow-md: 0 12px 30px rgba(18, 60, 58, 0.08);
+}
+html, body, [class*="css"] { font-family: 'Manrope', sans-serif; color: var(--ink); }
 .stApp {
   background:
-    radial-gradient(circle at top right, rgba(22, 163, 154, 0.12), transparent 28%),
-    radial-gradient(circle at left 20%, rgba(245, 158, 11, 0.10), transparent 22%),
-    linear-gradient(180deg, #f6fbfa 0%, #eef6f4 100%);
+    radial-gradient(circle at 92% -5%, rgba(22, 163, 148, 0.16), transparent 34%),
+    radial-gradient(circle at -5% 30%, rgba(245, 158, 11, 0.10), transparent 28%),
+    linear-gradient(180deg, #f4fbf9 0%, #edf6f4 55%, #eaf3f1 100%);
 }
-.block-container {padding-top: 1.2rem; padding-bottom: 2rem; max-width: 1380px;}
+.block-container {padding-top: 1.2rem; padding-bottom: 2.4rem; max-width: 1380px;}
+
+/* ---------- Hero ---------- */
 .hero {
-  background: linear-gradient(135deg, #123c3a 0%, #1f6f69 55%, #2f8f7a 100%);
-  color: #f7fffd;
-  padding: 1.4rem 1.5rem;
+  position: relative;
+  overflow: hidden;
+  background:
+    radial-gradient(circle at 88% 15%, rgba(255, 255, 255, 0.16), transparent 32%),
+    linear-gradient(135deg, #0d3431 0%, #125753 48%, #1c8a78 100%);
+  color: #f6fffd;
+  padding: 1.5rem 1.6rem;
   border-radius: 22px;
-  box-shadow: 0 18px 40px rgba(18, 60, 58, 0.18);
+  box-shadow: 0 18px 42px rgba(13, 52, 49, 0.24);
   margin-bottom: 1rem;
 }
-.hero h1 {margin: 0; font-size: 2rem; font-weight: 800; color: #f7fffd;}
-.hero p {margin: 0.35rem 0 0 0; color: rgba(247,255,253,0.86); font-size: 0.98rem;}
+.hero::after {
+  content: "";
+  position: absolute;
+  right: -40px;
+  bottom: -70px;
+  width: 190px;
+  height: 190px;
+  border-radius: 50%;
+  background: rgba(245, 158, 11, 0.22);
+  filter: blur(6px);
+}
+.hero h1 {margin: 0; font-size: clamp(1.5rem, 2.4vw, 2.05rem); font-weight: 800; letter-spacing: -0.02em; color: #f7fffd;}
+.hero p {margin: 0.4rem 0 0 0; color: rgba(240, 255, 251, 0.88); font-size: 0.98rem; max-width: 62ch;}
+
+/* ---------- Cards / containers ---------- */
+div[data-testid="stVerticalBlockBorderWrapper"] {
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid var(--line) !important;
+  border-radius: var(--radius) !important;
+  box-shadow: var(--shadow-sm);
+  padding: 0.25rem 0.35rem;
+  transition: box-shadow 0.2s ease, transform 0.2s ease;
+}
+div[data-testid="stVerticalBlockBorderWrapper"]:hover {box-shadow: var(--shadow-md);}
 .card {
-  background: rgba(255,255,255,0.88);
-  border: 1px solid rgba(26, 83, 78, 0.10);
-  border-radius: 18px;
+  background: rgba(255,255,255,0.9);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
   padding: 1rem 1rem 0.9rem 1rem;
-  box-shadow: 0 8px 24px rgba(24, 54, 52, 0.05);
+  box-shadow: var(--shadow-sm);
 }
-.stat {
-  background: #ffffff;
-  border: 1px solid #dbeae7;
+
+/* ---------- Stats ---------- */
+div[data-testid="stMetric"] {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(180deg, #ffffff 0%, #f8fdfc 100%);
+  border: 1px solid var(--line);
+  padding: 0.9rem 1rem 0.85rem 1.15rem;
   border-radius: 16px;
-  padding: 0.9rem 1rem;
-  box-shadow: 0 6px 18px rgba(23, 58, 56, 0.04);
+  box-shadow: var(--shadow-sm);
+  transition: transform 0.18s ease, box-shadow 0.18s ease;
 }
-.stat-label {font-size: 0.8rem; color: #5f7471; text-transform: uppercase; letter-spacing: 0.06em;}
-.stat-value {font-size: 1.7rem; font-weight: 800; color: #163d3a; margin-top: 0.15rem;}
-.pill-ok {display:inline-block; padding:0.2rem 0.6rem; border-radius:999px; background:#e8f7ef; color:#157a4a; font-weight:700; font-size:0.78rem;}
-.pill-off {display:inline-block; padding:0.2rem 0.6rem; border-radius:999px; background:#f6ecec; color:#a64646; font-weight:700; font-size:0.78rem;}
-.small-note {color: #5f6f6b; font-size: 0.92rem;}
-.stTabs [data-baseweb="tab-list"] {
+div[data-testid="stMetric"]:hover {transform: translateY(-2px); box-shadow: var(--shadow-md);}
+div[data-testid="stMetric"]::before {
+  content: "";
+  position: absolute;
+  left: 0; top: 0; bottom: 0;
+  width: 5px;
+  background: linear-gradient(180deg, var(--brand) 0%, var(--brand-2) 60%, var(--accent) 100%);
+}
+div[data-testid="stMetricLabel"] p {
+  font-size: 0.76rem !important;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted) !important;
+}
+div[data-testid="stMetricValue"] {font-weight: 800; color: var(--ink); font-size: 1.75rem;}
+
+/* ---------- Pills / text helpers ---------- */
+.pill-ok, .pill-off {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.2rem 0.65rem;
+  border-radius: 999px;
+  font-weight: 700;
+  font-size: 0.78rem;
+  line-height: 1.35;
+}
+.pill-ok {background: #e3f6ec; color: #0f7a48;}
+.pill-off {background: #fbeaea; color: #b03a3a;}
+.pill-ok::before, .pill-off::before {
+  content: "";
+  width: 7px; height: 7px; border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 0 3px rgba(15, 122, 72, 0.14);
+}
+.pill-off::before {box-shadow: 0 0 0 3px rgba(176, 58, 58, 0.12);}
+.small-note {color: var(--muted); font-size: 0.92rem;}
+
+/* ---------- Tabs ---------- */
+/* Targets both classic BaseWeb tabs and the react-aria tabs used by Streamlit 1.65+. */
+.stTabs [data-baseweb="tab-list"],
+.stTabs [role="tablist"] {
   gap: 0.45rem;
-  background: linear-gradient(180deg, #ffffff 0%, #f3faf8 100%);
+  background: rgba(255, 255, 255, 0.92);
   padding: 0.45rem;
   border-radius: 18px;
-  border: 1px solid #d6e8e4;
-  box-shadow: 0 8px 20px rgba(23, 58, 56, 0.05);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-sm);
 }
-.stTabs [data-baseweb="tab"] {
+.stTabs [data-baseweb="tab"],
+.stTabs [data-testid="stTab"] {
   height: 46px;
   padding: 0 1.2rem;
   border-radius: 12px;
   font-weight: 800;
   color: #3f5f5b;
-  background: #f7fbfa;
+  background: #f5fbf9;
   border: 1px solid transparent;
+  transition: background 0.18s ease, color 0.18s ease, transform 0.18s ease;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  min-width: 0;
+  cursor: pointer;
 }
-.stTabs [data-baseweb="tab"]:hover {
-  background: #ecf7f4;
-  color: #1a5c57;
-}
+.stTabs [data-baseweb="tab"]:hover,
+.stTabs [data-testid="stTab"]:hover {background: #e7f5f1; color: #0e5f58; transform: translateY(-1px);}
+.stTabs [data-baseweb="tab"][aria-selected="true"],
+.stTabs [data-testid="stTab"][aria-selected="true"],
 .stTabs [aria-selected="true"] {
-  background: linear-gradient(135deg, #0f766e 0%, #22a38f 100%) !important;
-  color: white !important;
-  box-shadow: 0 8px 16px rgba(15, 118, 110, 0.22);
+  background: linear-gradient(135deg, #0f766e 0%, #19a58e 100%) !important;
+  color: #ffffff !important;
+  box-shadow: 0 8px 18px rgba(15, 118, 110, 0.26);
 }
+.stTabs [aria-selected="true"] * {color: #ffffff !important;}
 .stTabs [data-baseweb="tab-highlight"] {display: none;}
 .stTabs [data-baseweb="tab-border"] {display: none;}
-.section-title {font-size: 1.25rem; font-weight: 800; color: #163d3a; margin-bottom: 0.15rem;}
-.section-sub {color: #607573; margin-bottom: 1rem;}
-div[data-testid="stMetric"] {
-  background: white;
-  border: 1px solid #dbeae7;
-  padding: 0.8rem 1rem;
-  border-radius: 16px;
-  box-shadow: 0 6px 18px rgba(23, 58, 56, 0.04);
+
+/* ---------- Section headings ---------- */
+.section-title {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  font-size: 1.22rem;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+  margin-bottom: 0.15rem;
 }
-div[data-testid="stDataFrame"] {border: 1px solid #dbeae7; border-radius: 14px; overflow: hidden;}
+.section-title::before {
+  content: "";
+  width: 6px;
+  height: 1.15rem;
+  border-radius: 99px;
+  background: linear-gradient(180deg, var(--brand) 0%, var(--accent) 100%);
+}
+.section-sub {color: var(--muted); margin-bottom: 1rem;}
+.workspace-title {font-size: 1rem; font-weight: 800; color: var(--ink); margin-bottom: 0.1rem;}
+.workspace-sub {
+  display: inline-block;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--brand);
+  background: var(--brand-soft);
+  border-radius: 999px;
+  padding: 0.15rem 0.6rem;
+  margin-bottom: 0.75rem;
+}
+
+/* ---------- Buttons ---------- */
 .stButton > button {
   border-radius: 12px;
   font-weight: 700;
-  min-height: 2.8rem;
-  border: 1px solid #cfe0dc;
+  min-height: 2.7rem;
+  border: 1px solid #c9e2dc;
+  background: #ffffff;
+  color: #174f4a;
+  transition: transform 0.15s ease, box-shadow 0.15s ease, background 0.15s ease, border-color 0.15s ease;
 }
+.stButton > button:hover {
+  border-color: #8fcbbf;
+  background: #f0faf7;
+  color: #0e5f58;
+  transform: translateY(-1px);
+  box-shadow: 0 6px 14px rgba(15, 118, 110, 0.12);
+}
+.stButton > button:active {transform: translateY(0);}
+.stButton > button:focus-visible {outline: 3px solid rgba(22, 163, 148, 0.35); outline-offset: 2px;}
 .stButton > button[kind="primary"] {
-  background: linear-gradient(135deg, #1f6f69 0%, #2f8f7a 100%);
+  background: linear-gradient(135deg, #0f766e 0%, #1aa38c 100%);
   border: none;
-  box-shadow: 0 8px 18px rgba(31, 111, 105, 0.22);
+  color: #ffffff;
+  box-shadow: 0 8px 18px rgba(15, 118, 110, 0.26);
 }
-.stButton > button[kind="primary"]:hover {filter: brightness(1.03);}
-.workspace-title {font-size: 1rem; font-weight: 800; color: #163d3a; margin-bottom: 0.1rem;}
-.workspace-sub {font-size: 0.86rem; color: #607573; margin-bottom: 0.8rem;}
-.stTextInput input, .stSelectbox div[data-baseweb="select"] > div, .stTextArea textarea {
-  border-radius: 10px !important;
+.stButton > button[kind="primary"]:hover {
+  background: linear-gradient(135deg, #0d6a63 0%, #179680 100%);
+  color: #ffffff;
+  filter: brightness(1.03);
+  box-shadow: 0 10px 22px rgba(15, 118, 110, 0.32);
+}
+.stButton > button:disabled {opacity: 0.55; transform: none; box-shadow: none;}
+
+/* ---------- Inputs ---------- */
+.stTextInput input, .stNumberInput input, .stTextArea textarea,
+.stSelectbox div[data-baseweb="select"] > div,
+div[data-baseweb="input"], div[data-baseweb="base-input"] {
+  border-radius: 12px !important;
+  border-color: #cfe3df !important;
+  background: #ffffff;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.stTextInput input, .stNumberInput input, .stTextArea textarea {padding: 0.55rem 0.75rem;}
+.stTextInput input:focus, .stNumberInput input:focus, .stTextArea textarea:focus {
+  border-color: var(--brand-2) !important;
+  box-shadow: 0 0 0 3px rgba(22, 163, 148, 0.16) !important;
+}
+.stTextInput label p, .stSelectbox label p, .stNumberInput label p, .stTextArea label p {font-weight: 600; color: #35534f;}
+
+/* ---------- Expander / dialog / dataframe ---------- */
+.stExpander, div[data-testid="stExpander"] {
+  border: 1px solid var(--line) !important;
+  border-radius: 14px !important;
+  background: rgba(255, 255, 255, 0.85);
+  box-shadow: none;
+}
+div[data-testid="stExpander"] summary {font-weight: 700; color: var(--ink);}
+div[data-testid="stExpander"] summary:hover {color: var(--brand);}
+div[data-testid="stDialog"] > div {border-radius: 20px;}
+div[data-testid="stDataFrame"] {border: 1px solid var(--line); border-radius: 14px; overflow: hidden;}
+hr {border-color: var(--line) !important;}
+[data-testid="stAlert"] {border-radius: 12px;}
+
+/* ---------- Scrollbar & footer ---------- */
+::-webkit-scrollbar {width: 10px; height: 10px;}
+::-webkit-scrollbar-thumb {background: #b9d8d2; border-radius: 99px; border: 2px solid transparent; background-clip: content-box;}
+::-webkit-scrollbar-thumb:hover {background: #8fc3ba; border: 2px solid transparent; background-clip: content-box;}
+footer {visibility: hidden;}
+
+/* ---------- Live status strip ---------- */
+.status-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin: 0.9rem 0 0.85rem 0;
+}
+.status-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.55rem;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 0.7rem 0.9rem;
+  box-shadow: var(--shadow-sm);
+}
+.status-k {
+  width: 100%;
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.status-strong {font-weight: 800; color: var(--ink); font-size: 0.98rem;}
+.status-v {color: var(--muted); font-size: 0.8rem;}
+.status-link {font-size: 0.78rem; font-weight: 700; color: var(--brand); text-decoration: none;}
+.status-link:hover {text-decoration: underline;}
+.pill-warn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.2rem 0.65rem;
+  border-radius: 999px;
+  background: #fff4df;
+  color: #a86407;
+  font-weight: 700;
+  font-size: 0.78rem;
+  line-height: 1.35;
+}
+.pill-warn::before {content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor;}
+
+/* ---------- Responsive (tablet) ---------- */
+@media (max-width: 900px) {
+  .block-container {padding-left: 1rem; padding-right: 1rem;}
+  .hero {padding: 1.15rem 1.1rem;}
+  .hero h1 {font-size: 1.45rem;}
+  .stTabs [data-baseweb="tab"], .stTabs [data-testid="stTab"] {padding: 0 0.75rem; font-size: 0.85rem;}
+}
+
+/* ---------- Mobile & touch (phone-first) ---------- */
+@media (max-width: 760px) {
+  .block-container {padding: 0.7rem 0.8rem 2.2rem 0.8rem !important;}
+  .hero {padding: 1.05rem 1rem; border-radius: 18px; margin-bottom: 0.75rem;}
+  .hero h1 {font-size: 1.3rem; line-height: 1.25;}
+  .hero p {font-size: 0.88rem;}
+  .status-strip {grid-template-columns: 1fr; gap: 0.5rem;}
+  .status-item {padding: 0.6rem 0.75rem;}
+  /* stack all top-level column rows into full-width blocks */
+  div[data-testid="stHorizontalBlock"] {flex-wrap: wrap !important; gap: 0.55rem !important;}
+  div[data-testid="stColumn"] {flex: 1 1 100% !important; width: 100% !important; min-width: 100% !important;}
+  /* nested rows (action buttons, compact input pairs) stay side by side */
+  div[data-testid="stColumn"] div[data-testid="stHorizontalBlock"] {flex-wrap: nowrap !important; gap: 0.4rem !important;}
+  div[data-testid="stColumn"] div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"] {
+    flex: 1 1 0 !important; min-width: 0 !important; width: auto !important;
+  }
+  /* KPI metrics: 2 per row */
+  div[data-testid="stHorizontalBlock"]:has(div[data-testid="stMetric"]) {gap: 0.5rem !important;}
+  div[data-testid="stHorizontalBlock"]:has(div[data-testid="stMetric"]) > div[data-testid="stColumn"] {
+    flex: 1 1 calc(50% - 0.5rem) !important; min-width: calc(50% - 0.5rem) !important; width: auto !important;
+  }
+  div[data-testid="stMetric"] {padding: 0.7rem 0.75rem 0.65rem 0.95rem;}
+  div[data-testid="stMetricValue"] {font-size: 1.35rem;}
+  div[data-testid="stMetricLabel"] p {font-size: 0.68rem !important;}
+  /* swipeable tabs */
+  .stTabs [data-baseweb="tab-list"],
+  .stTabs [role="tablist"] {overflow-x: auto; flex-wrap: nowrap; padding: 0.3rem; border-radius: 14px; scrollbar-width: none; gap: 0.3rem; justify-content: flex-start;}
+  .stTabs [data-baseweb="tab-list"]::-webkit-scrollbar,
+  .stTabs [role="tablist"]::-webkit-scrollbar {display: none;}
+  .stTabs [data-baseweb="tab"],
+  .stTabs [data-testid="stTab"] {height: 42px; padding: 0 0.9rem; font-size: 0.85rem; flex: 0 0 auto;}
+  /* touch-friendly controls, no iOS zoom on focus */
+  .stButton > button {min-height: 2.85rem; font-size: 0.92rem; padding: 0.35rem 0.6rem;}
+  .stTextInput input, .stNumberInput input, .stTextArea textarea,
+  .stSelectbox div[data-baseweb="select"] > div {font-size: 16px !important;}
+  .section-title {font-size: 1.05rem;}
+  .section-sub {font-size: 0.86rem;}
+  div[data-testid="stDialog"] > div {max-width: 94vw; width: 94vw;}
+  .stExpander summary {font-size: 0.92rem;}
+  pre, code {white-space: pre-wrap !important; word-break: break-word;}
 }
 </style>
 """,
@@ -116,22 +392,79 @@ div[data-testid="stDataFrame"] {border: 1px solid #dbeae7; border-radius: 14px; 
 )
 
 
+# PWA metadata (manifest + icons are served from /app/static via enableStaticServing)
+st.markdown(
+    """
+<link rel="manifest" href="/app/static/manifest.json">
+<meta name="theme-color" content="#0f766e">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Stock Alerts">
+<link rel="apple-touch-icon" href="/app/static/icon-192.png">
+""",
+    unsafe_allow_html=True,
+)
+
+
+@st.cache_data(ttl=20, show_spinner=False)
+def _load_sheet_config_cached() -> tuple[dict | None, str]:
+    """Read the Google Sheet at most once per 20s per server process.
+
+    The dashboard reruns on every click; reading 3+ worksheets each time burns
+    the Sheets API read quota (60 reads/min) quickly. Failed reads are cached
+    briefly too so a quota error does not trigger a retry storm on every rerun.
+    """
+    try:
+        data = load_config_from_sheet()
+        if isinstance(data, dict):
+            data.setdefault("shared", {})
+            data.setdefault("routes", [])
+            data.setdefault("stock_master", [])
+            return data, ""
+        return None, "Google Sheet returned an empty config."
+    except Exception as e:
+        msg = str(e).strip() or type(e).__name__
+        return None, msg
+
+
 def read_config() -> dict:
     if is_sheet_configured():
-        try:
-            return load_config_from_sheet()
-        except Exception as e:
-            st.warning(f"Google Sheet read failed, using local config. ({type(e).__name__}: {e})")
-    if not CONFIG_PATH.exists():
-        return load_config(DEFAULT_CONFIG)
-    return load_config(CONFIG_PATH)
+        data, err = _load_sheet_config_cached()
+        if data is not None:
+            return data
+        short_err = err if len(err) <= 240 else err[:237] + "..."
+        st.warning(f"Google Sheet read failed, using the saved local copy. ({short_err})")
+    for candidate in (LOCAL_BACKUP_PATH, CONFIG_PATH):
+        if candidate.exists():
+            return load_config(candidate)
+    return load_config(DEFAULT_CONFIG)
 
 
 def save_config(config: dict) -> None:
-    # local backup always
-    CONFIG_PATH.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
+    # Local backup goes to the gitignored config.local.json so secrets (Twilio
+    # tokens etc.) are never written into the tracked, public config.json.
+    LOCAL_BACKUP_PATH.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
     if is_sheet_configured():
         save_config_to_sheet(config)
+    try:
+        _load_sheet_config_cached.clear()
+    except Exception:
+        pass
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def _last_workflow_run(repo: str, token: str) -> dict:
+    return fetch_github_last_run(repo, token)
+
+
+def _fmt_run_time(iso: str) -> str:
+    try:
+        ist = dt.timezone(dt.timedelta(hours=5, minutes=30))
+        d = dt.datetime.fromisoformat(str(iso).replace("Z", "+00:00")).astimezone(ist)
+        return d.strftime("%d %b, %I:%M %p IST").replace(" 0", " ")
+    except Exception:
+        return str(iso or "")
 
 
 
@@ -229,21 +562,159 @@ def _secret(name: str, default: str = "") -> str:
         return os.environ.get(name, default)
 
 
-def check_auth() -> bool:
-    import hashlib
-    user = _secret("APP_USER", "sabarish")
-    pwd = _secret("APP_PASSWORD", "Sabarish001")
-    expected = hashlib.sha256(f"{user}:{pwd}".encode("utf-8")).hexdigest()[:24]
-    # persist login across refresh via query param token
+COOKIE_NAME = "stock_alert_session"
+SESSION_DAYS_DEFAULT = 7
+
+
+def _auth_material() -> tuple[str, str]:
+    return str(_secret("APP_USER", "sabarish")), str(_secret("APP_PASSWORD", "Sabarish001"))
+
+
+def _session_secret() -> bytes:
+    explicit = str(_secret("AUTH_SECRET", "") or "").strip()
+    if explicit:
+        return explicit.encode("utf-8")
+    user, pwd = _auth_material()
+    return hmac.new(f"{user}:{pwd}".encode("utf-8"), b"stock-alert-session-v1", hashlib.sha256).digest()
+
+
+def _session_days() -> int:
     try:
-        qp = st.query_params
-        if qp.get("auth") == expected:
-            st.session_state["authenticated"] = True
+        return max(1, int(str(_secret("AUTH_SESSION_DAYS", str(SESSION_DAYS_DEFAULT))).strip() or SESSION_DAYS_DEFAULT))
+    except Exception:
+        return SESSION_DAYS_DEFAULT
+
+
+def _sign_session(username: str) -> tuple[str, int]:
+    exp = int(time.time()) + _session_days() * 86400
+    payload = json.dumps({"u": username, "exp": exp}, separators=(",", ":")).encode("utf-8")
+    body = base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+    sig = hmac.new(_session_secret(), body.encode("ascii"), hashlib.sha256).hexdigest()
+    return f"{body}.{sig}", exp
+
+
+def _verify_session(token: str | None) -> str | None:
+    try:
+        if not token or "." not in str(token):
+            return None
+        body, sig = str(token).rsplit(".", 1)
+        expected = hmac.new(_session_secret(), body.encode("ascii"), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig, expected):
+            return None
+        data = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)).decode("utf-8"))
+        if int(data.get("exp", 0)) < int(time.time()):
+            return None
+        user, _ = _auth_material()
+        if data.get("u") != user:
+            return None
+        return str(data.get("u"))
+    except Exception:
+        return None
+
+
+def _cookie_manager():
+    try:
+        import extra_streamlit_components as stx
+        return stx.CookieManager(key="stock_alert_cookies")
+    except Exception:
+        return None
+
+
+COOKIES = _cookie_manager()
+
+
+def _clear_legacy_auth_param():
+    # Old permanent ?auth=... links are no longer accepted; strip them from the URL.
+    try:
+        if "auth" in st.query_params:
+            del st.query_params["auth"]
     except Exception:
         pass
+
+
+def _set_session_cookie(token: str, exp: int):
+    if COOKIES is None:
+        return
+    # A unique component key per write forces the browser component to re-run.
+    # Reusing one key means identical args are never re-rendered after the first write.
+    try:
+        COOKIES.set(
+            COOKIE_NAME,
+            token,
+            key=f"cookie_set_{time.time_ns()}",
+            path="/",
+            expires_at=dt.datetime.fromtimestamp(exp, dt.timezone.utc),
+            max_age=max(60, int(exp - time.time())),
+            same_site="lax",
+        )
+    except Exception:
+        pass
+
+
+def _expire_session_cookie():
+    """Remove the session cookie by overwriting it with an already-expired value."""
+    if COOKIES is None:
+        return
+    try:
+        COOKIES.set(
+            COOKIE_NAME,
+            "",
+            key=f"cookie_expire_{time.time_ns()}",
+            path="/",
+            expires_at=dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc),
+            max_age=0,
+            same_site="lax",
+        )
+    except Exception:
+        pass
+    try:
+        COOKIES.cookies.pop(COOKIE_NAME, None)
+    except Exception:
+        pass
+
+
+def _cookie_op(op) -> None:
+    """Queue a cookie write/expire for the next run.
+
+    The cookie component only writes from the browser after the script run finishes,
+    so calling set right before st.rerun() would drop the write.
+    """
+    st.session_state["_cookie_op"] = op
+
+
+def _apply_pending_cookie_op() -> None:
+    op = st.session_state.pop("_cookie_op", None)
+    if isinstance(op, tuple) and op and op[0] == "set":
+        _set_session_cookie(op[1], op[2])
+    elif op == "expire":
+        _expire_session_cookie()
+
+
+def check_auth() -> bool:
+    _clear_legacy_auth_param()
+    _apply_pending_cookie_op()
     if st.session_state.get("authenticated"):
         return True
 
+    # Signed, expiring cookie (HMAC-SHA256) instead of the old permanent query token
+    try:
+        token = COOKIES.get(cookie=COOKIE_NAME) if COOKIES is not None else None
+    except Exception:
+        token = None
+    if token:
+        username = _verify_session(token)
+        if username:
+            st.session_state["authenticated"] = True
+            st.session_state["auth_user"] = username
+            return True
+        # Invalid or expired token: clear it once (avoid rewriting on every rerun).
+        tried = st.session_state.setdefault("_expired_cookie_tokens", set())
+        token_fp = hashlib.sha256(str(token).encode("utf-8")).hexdigest()[:16]
+        if token_fp not in tried:
+            tried.add(token_fp)
+            _expire_session_cookie()
+
+    user, pwd = _auth_material()
     left, center, right = st.columns([1, 1.1, 1])
     with center:
         st.markdown(
@@ -263,16 +734,15 @@ def check_auth() -> bool:
                 p = st.text_input("Password", type="password", placeholder="Enter password")
                 submitted = st.form_submit_button("Sign in", type="primary", width="stretch")
             if submitted:
-                if u == str(user) and p == str(pwd):
+                if u == user and p == pwd:
                     st.session_state["authenticated"] = True
-                    try:
-                        st.query_params["auth"] = expected
-                    except Exception:
-                        pass
+                    st.session_state["auth_user"] = user
+                    token, exp = _sign_session(user)
+                    _cookie_op(("set", token, exp))
                     st.rerun()
                 else:
                     st.error("Invalid username or password.")
-        st.caption("Tip: set APP_USER and APP_PASSWORD in Streamlit secrets for production.")
+        st.caption(f"Session stays signed in for {_session_days()} days on this device.")
     return False
 
 
@@ -313,13 +783,78 @@ with h2:
             st.session_state["show_help"] = True
         if qa3.button("Logout", width="stretch"):
             st.session_state["authenticated"] = False
-            try:
-                if "auth" in st.query_params:
-                    del st.query_params["auth"]
-            except Exception:
-                pass
+            st.session_state.pop("auth_user", None)
+            st.session_state.pop("_expired_cookie_tokens", None)
+            _cookie_op("expire")
+            _clear_legacy_auth_param()
             st.rerun()
 
+
+# ---------- Live status strip: market, next alert, last GitHub workflow ----------
+_manual_holidays = shared.get("holidays") or []
+_use_auto_holidays = bool(shared.get("use_auto_nse_holidays", True))
+_ms = market_status(manual_holidays=_manual_holidays, use_auto=_use_auto_holidays)
+_now_ist = _ms["now"]
+_na = next_alert_time(shared, routes, now=_now_ist, manual_holidays=_manual_holidays, use_auto=_use_auto_holidays)
+if _na is None:
+    _next_txt, _next_sub = "No schedule", "Enable a route to schedule alerts"
+else:
+    _prefix = "Today " if _na.date() == _now_ist.date() else _na.strftime("%a, %d %b ")
+    _next_txt = _prefix + _na.strftime("%I:%M %p IST").lstrip("0")
+    _next_sub = "Next scheduled alert"
+
+_market_cls = "pill-ok" if _ms["state"] == "open" else ("pill-warn" if _ms["state"] == "preopen" else "pill-off")
+_market_pill = f'<span class="{_market_cls}">{_ms["label"]}</span>'
+
+_gh_repo = _secret("GITHUB_REPO", "pksabarish/stock_dashboard")
+_gh_token = _secret("GITHUB_TOKEN", "")
+_gh = _last_workflow_run(_gh_repo, _gh_token) if _gh_repo else {"ok": False, "message": "GITHUB_REPO not set."}
+_run_url = ""
+if _gh.get("ok") and _gh.get("found"):
+    _concl = str(_gh.get("conclusion") or _gh.get("status") or "unknown").lower()
+    if _concl == "success":
+        _gh_pill = '<span class="pill-ok">Success</span>'
+    elif _concl in ("failure", "timed_out", "startup_failure"):
+        _gh_pill = '<span class="pill-off">Failed</span>'
+    elif _concl in ("in_progress", "queued", "waiting", "requested", "pending"):
+        _gh_pill = '<span class="pill-warn">Running</span>'
+    else:
+        _gh_pill = f'<span class="pill-warn">{_concl.capitalize()}</span>'
+    _ev = str(_gh.get("event") or "").replace("_", " ")
+    _gh_sub = _fmt_run_time(_gh.get("created_at", ""))
+    if _ev:
+        _gh_sub += f" · {_ev}"
+    _run_url = str(_gh.get("html_url") or "")
+elif _gh.get("ok"):
+    _gh_pill = '<span class="pill-warn">No runs</span>'
+    _gh_sub = str(_gh.get("message") or "")
+else:
+    _gh_pill = '<span class="pill-warn">Unavailable</span>'
+    _gh_sub = str(_gh.get("message") or "Could not fetch workflow status")
+_gh_link = f' <a class="status-link" href="{_run_url}" target="_blank" rel="noopener">View run</a>' if _run_url else ""
+
+st.markdown(
+    f"""
+<div class="status-strip">
+  <div class="status-item">
+    <span class="status-k">Market</span>
+    {_market_pill}
+    <span class="status-v">{_ms['detail']}</span>
+  </div>
+  <div class="status-item">
+    <span class="status-k">Next alert</span>
+    <span class="status-strong">{_next_txt}</span>
+    <span class="status-v">{_next_sub}</span>
+  </div>
+  <div class="status-item">
+    <span class="status-k">Last workflow</span>
+    {_gh_pill}
+    <span class="status-v">{_gh_sub}</span>{_gh_link}
+  </div>
+</div>
+""",
+    unsafe_allow_html=True,
+)
 
 # Summary
 s1, s2, s3, s4 = st.columns(4)
@@ -351,6 +886,11 @@ def _help_dialog():
 **Workflow permissions**
 - Repo -> Settings -> Actions -> General -> Workflow permissions
 - **Read repository contents and packages permissions** is enough for this project.
+- Workflow status card uses `GITHUB_REPO` (default `pksabarish/stock_dashboard`) and optional `GITHUB_TOKEN` in Streamlit secrets.
+
+**Auth & session**
+- Login is stored in a signed cookie (default 7 days on that device). Set `AUTH_SECRET` (long random text) and optionally `AUTH_SESSION_DAYS` in Streamlit secrets.
+- Changing `AUTH_SECRET` or `APP_PASSWORD` signs out all devices. Old `?auth=` links no longer work.
 """)
 
 if st.session_state.get("show_help"):
@@ -372,14 +912,30 @@ def _show_route_details_dialog(idx: int):
     st.write(f"**Times (IST):** {', '.join(r.get('schedule_times') or []) or 'Not set'}")
     st.write("**Stocks:** " + ", ".join(r.get("watchlist_names") or r.get("watchlist") or []))
     st.divider()
-    c1, c2 = st.columns(2)
+    c1, c2, c3 = st.columns(3)
     if c1.button("Enable / Disable", width="stretch"):
         routes[idx]["enabled"] = not bool(routes[idx].get("enabled", True))
         config["routes"] = routes
         with st.spinner("Saving..."):
             save_config(config)
         st.rerun()
-    if c2.button("Delete route", width="stretch"):
+    if c2.button("Duplicate route", width="stretch"):
+        clone = json.loads(json.dumps(r))
+        base = str(clone.get("name", "Route")).strip() or "Route"
+        existing_names = {str(x.get("name", "")) for x in routes}
+        new_name = f"{base} copy"
+        n = 2
+        while new_name in existing_names:
+            new_name = f"{base} copy {n}"
+            n += 1
+        clone["name"] = new_name
+        routes.append(clone)
+        config["routes"] = routes
+        with st.spinner("Duplicating route..."):
+            save_config(config)
+        st.toast(f"Duplicated as {new_name}", icon="✅")
+        st.rerun()
+    if c3.button("Delete route", width="stretch"):
         removed = routes.pop(idx)
         config["routes"] = routes
         with st.spinner("Deleting..."):
@@ -667,12 +1223,30 @@ with tab_test:
             th1, th2 = st.columns(2)
             drop_th = th1.number_input("DIP threshold (%)", value=float(shared.get("drop_threshold_pct", -1.0)), step=0.1)
             rise_th = th2.number_input("RISE threshold (%)", value=float(shared.get("rise_threshold_pct", 1.0)), step=0.1)
+            big_move_only = st.number_input(
+                "Send only on big moves (%) — 0 = always send",
+                min_value=0.0,
+                max_value=50.0,
+                value=float(shared.get("notify_only_big_move_pct", 0.0) or 0.0),
+                step=0.25,
+                help="When above 0, an alert is sent only if at least one stock in the route moves at least this % from previous close. Otherwise that run is skipped.",
+            )
+            if big_move_only > 0:
+                st.caption(f"Alerts will be skipped when no stock moves ≥ {big_move_only:.2f}%. Set 0 to receive every scheduled alert.")
+            auto_holidays = st.checkbox("Auto-skip NSE trading holidays", value=bool(shared.get("use_auto_nse_holidays", True)))
+            manual_holidays_raw = st.text_input("Extra holidays (YYYY-MM-DD, comma separated)", value=", ".join(shared.get("holidays") or []))
+            _hol_preview = upcoming_holidays(manual_holidays=(shared.get("holidays") or []), use_auto=bool(shared.get("use_auto_nse_holidays", True)), limit=4)
+            if _hol_preview:
+                st.caption("Upcoming closures: " + ", ".join(f"{d} ({n})" for d, n in _hol_preview))
             if st.button("Save settings", width="stretch", type="primary"):
                 with st.spinner("Saving settings..."):
                     shared["schedule_times"] = parse_times(new_times)
                     shared["weekdays_only"] = bool(weekdays_only)
                     shared["drop_threshold_pct"] = float(drop_th)
                     shared["rise_threshold_pct"] = float(rise_th)
+                    shared["notify_only_big_move_pct"] = float(big_move_only)
+                    shared["use_auto_nse_holidays"] = bool(auto_holidays)
+                    shared["holidays"] = [h.strip() for h in manual_holidays_raw.replace(";", ",").split(",") if h.strip()]
                     config["shared"] = shared
                     save_config(config)
                 st.toast("Settings saved.", icon="✅")
@@ -710,7 +1284,7 @@ with tab_test:
 
                 # summary cards
                 total = len(result.get("routes", []))
-                sent_ok = len([r for r in result.get("routes", []) if r.get("sent") or str(r.get("status","")).startswith("dry-run")])
+                sent_ok = len([r for r in result.get("routes", []) if r.get("sent") or str(r.get("status","")).startswith("dry-run") or r.get("skipped")])
                 fails = total - sent_ok
                 c1, c2, c3 = st.columns(3)
                 c1.metric("Routes processed", total)
@@ -719,11 +1293,16 @@ with tab_test:
 
                 for rr in result.get("routes", []):
                     status = rr.get("status", "")
-                    ok = rr.get("sent") or str(status).startswith("dry-run")
-                    title = f"{'OK' if ok else 'FAIL'} — {rr['name']} -> {rr['phone']} ({rr['provider']})"
+                    skipped = bool(rr.get("skipped"))
+                    ok = bool(rr.get("sent")) or str(status).startswith("dry-run") or skipped
+                    if skipped:
+                        title = f"SKIPPED — {rr['name']}"
+                    else:
+                        title = f"{'OK' if ok else 'FAIL'} — {rr['name']} -> {rr['phone']} ({rr['provider']})"
                     with st.expander(title, expanded=True):
                         st.write(f"Status: {status}")
-                        st.code(rr["message"], language="text")
+                        if rr.get("message"):
+                            st.code(rr["message"], language="text")
 
         st.markdown("**Last sent log**")
         log_path = APP_DIR / "sent_log.json"
@@ -740,4 +1319,4 @@ with tab_test:
             st.info("No log entries yet.")
 
 st.divider()
-st.caption("Tip: Use ‘Save to GitHub’ after changes so GitHub Actions uses the latest config. Keep tokens in secrets (not in public config).")
+st.caption("Tip: Click ‘Save config’ after changes so the Google Sheet (and scheduled runs) use the latest settings. Keep tokens in secrets, not in public files.")

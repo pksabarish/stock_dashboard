@@ -69,7 +69,12 @@ jobs:
         run: |
           AT="${{ steps.runtime.outputs.at_time }}"
           DRY="${{ steps.runtime.outputs.dry_run }}"
-          CMD="python stock_alert.py --config config.json --force"
+          CMD="python stock_alert.py --config config.json"
+          # Manual runs may be triggered on a weekend/holiday, so force them;
+          # scheduled runs obey weekdays_only + NSE holidays from the Google Sheet.
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            CMD="$CMD --force"
+          fi
           if [ -n "$AT" ]; then
             CMD="$CMD --at-time $AT"
           fi
@@ -78,3 +83,16 @@ jobs:
           fi
           echo "Running: $CMD"
           eval $CMD
+
+      - name: Notify failure on WhatsApp
+        if: failure()
+        env:
+          TWILIO_ACCOUNT_SID: ${{ secrets.TWILIO_ACCOUNT_SID }}
+          TWILIO_AUTH_TOKEN: ${{ secrets.TWILIO_AUTH_TOKEN }}
+          TWILIO_FROM_NUMBER: ${{ secrets.TWILIO_FROM_NUMBER }}
+          TWILIO_TO_NUMBER: ${{ secrets.TWILIO_TO_NUMBER }}
+          GOOGLE_SHEET_ID: ${{ secrets.GOOGLE_SHEET_ID }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+        shell: bash
+        run: |
+          python stock_alert.py --config config.json --notify-failure "GitHub Actions run failed: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"

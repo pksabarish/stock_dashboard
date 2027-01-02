@@ -9,10 +9,9 @@
       "15:00"
     ],
     "market_label": "Indian Share Market",
-    "holidays": [
-      "2027-01-26"
-    ],
-    "notify_only_big_move_pct": 2.0
+    "holidays": [],
+    "notify_only_big_move_pct": 0.0,
+    "use_auto_nse_holidays": true
   },
   "stock_master": [
     {
@@ -21,33 +20,21 @@
     },
     {
       "name": "INFY",
-      "ticker": "INFOSYS"
-    },
-    {
-      "name": "CIPLA LTD",
-      "ticker": "CIPLA.NS"
-    },
-    {
-      "name": "WIPRO",
-      "ticker": "WIPRO"
+      "ticker": "INFY.NS"
     }
   ],
   "routes": [
     {
-      "name": "Sabarish",
-      "enabled": true,
+      "name": "Example route",
+      "enabled": false,
       "provider": "twilio_whatsapp",
-      "phone": "919659654697",
+      "phone": "919999999999",
       "watchlist": [
         "TCS.NS",
-        "CIPLA.NS",
-        "INFOSYS",
-        "INFY"
+        "INFY.NS"
       ],
       "watchlist_names": [
         "TCS",
-        "CIPLA LTD",
-        "INFY",
         "INFY"
       ],
       "schedule_times": [
@@ -56,10 +43,10 @@
         "15:00"
       ],
       "twilio": {
-        "account_sid": "AC0293efd94024638cb19cdf91702263b1",
-        "auth_token": "e092e63860ea8f9f1452feabd9522ec4",
+        "account_sid": "PASTE_TWILIO_ACCOUNT_SID",
+        "auth_token": "PASTE_TWILIO_AUTH_TOKEN",
         "from_number": "whatsapp:+14155238886",
-        "to_number": "whatsapp:+919659654697"
+        "to_number": "whatsapp:+919999999999"
       },
       "telegram": {
         "bot_token": "",
