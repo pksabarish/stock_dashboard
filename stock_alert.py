@@ -732,36 +732,41 @@ def run_alerts(config_path: Path, dry_run: bool = False, force: bool = False, at
 
         # Real big-move filter: when notify_only_big_move_pct > 0, skip the route
         # entirely if no stock in its watchlist moved at least that %.
+        # Dry runs always build the full message so the preview/format is visible
+        # even on closed markets or calm days; the status notes if a real run would skip.
         big_move_pct = float(route.get("notify_only_big_move_pct", shared.get("notify_only_big_move_pct", 0.0)) or 0.0)
+        would_skip_big_move = False
         if big_move_pct > 0:
             movers = [q for q in quotes if q.change_pct is not None and abs(q.change_pct) >= big_move_pct]
             if not movers:
-                status_msg = f"skipped: no stock moved >= {big_move_pct:.2f}%"
-                route_result = {
-                    "name": name,
-                    "provider": route.get("provider", ""),
-                    "phone": phone_dest,
-                    "watchlist": watchlist,
-                    "message": f"Skipped: no stock moved >= {big_move_pct:.2f}% (not sent).",
-                    "sent": False,
-                    "skipped": True,
-                    "status": status_msg,
-                }
-                result["routes"].append(route_result)
-                try:
-                    append_log(config_path, {
-                        "time": now.isoformat(),
-                        "route": name,
-                        "destination": phone_dest,
+                if not dry_run:
+                    status_msg = f"skipped: no stock moved >= {big_move_pct:.2f}%"
+                    route_result = {
+                        "name": name,
                         "provider": route.get("provider", ""),
-                        "dry_run": dry_run,
-                        "ok": True,
+                        "phone": phone_dest,
+                        "watchlist": watchlist,
+                        "message": f"Skipped: no stock moved >= {big_move_pct:.2f}% (not sent).",
+                        "sent": False,
                         "skipped": True,
                         "status": status_msg,
-                    })
-                except Exception:
-                    pass
-                continue
+                    }
+                    result["routes"].append(route_result)
+                    try:
+                        append_log(config_path, {
+                            "time": now.isoformat(),
+                            "route": name,
+                            "destination": phone_dest,
+                            "provider": route.get("provider", ""),
+                            "dry_run": dry_run,
+                            "ok": True,
+                            "skipped": True,
+                            "status": status_msg,
+                        })
+                    except Exception:
+                        pass
+                    continue
+                would_skip_big_move = True
 
         message = build_message(quotes, route, shared, now=now, indices=index_quotes)
         route_result = {
@@ -776,7 +781,12 @@ def run_alerts(config_path: Path, dry_run: bool = False, force: bool = False, at
         }
 
         if dry_run:
-            route_result["status"] = "dry-run (not sent)"
+            if would_skip_big_move:
+                route_result["status"] = (
+                    f"dry-run (not sent; real run would skip: no stock moved >= {big_move_pct:.2f}%)"
+                )
+            else:
+                route_result["status"] = "dry-run (not sent)"
         else:
             ok, status = send_message(route, message)
             route_result["sent"] = ok

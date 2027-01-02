@@ -1256,7 +1256,7 @@ with tab_test:
 
     with right:
         st.markdown("**Dry run / send now**")
-        st.caption("Dry run fetches live prices and shows the exact message without sending WhatsApp/Telegram.")
+        st.caption("Dry run fetches the latest available prices (works even when the market is closed) and shows the exact message format without sending WhatsApp/Telegram.")
         run_mode = st.radio("Mode", ["Dry run (preview only)", "Send now (real)"], horizontal=True)
         selected_route = st.selectbox("Target", ["All enabled routes"] + [r.get("name", f"Route {i+1}") for i, r in enumerate(routes)])
 
